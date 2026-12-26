@@ -14,6 +14,13 @@ puis durci pour un usage terrain réel dans une clinique au Maroc.
 > professionnel, et les alertes de valeurs critiques sont des aides à la
 > relecture de l'original, sans interprétation médicale.
 
+## Contributeurs
+
+| Contributeur | GitHub | Contribution |
+|---|---|---|
+| Yassine Rtaili | [@Yassine060](https://github.com/Yassine060) | Conception et développement du projet |
+| Mouhssine Tassa | [@MouhssineTassa](https://github.com/MouhssineTassa) | Développement frontend : tableau de bord, vue scindée, export PDF |
+
 ## Démarrage rapide — Windows (PowerShell)
 
 Prérequis : Python 3.11 ou plus récent installé (cocher « Add Python to PATH »).
@@ -96,7 +103,7 @@ texte, Vue Scindée avec l'original, journaux d'audit et d'accès, exports.
 | Alertes relecture | Constante hors plage critique définie (glycémie, hémoglobine, HbA1c, plaquettes, potassium, créatinine, tension) signalée au dashboard et sur la fiche, à revérifier sur l'original — jamais un diagnostic |
 | Import en lot | Plusieurs fichiers en glisser-déposer ou sélection multiple, photo mobile acceptée, résultat par fichier (importé/doublon/erreur), SHA-256 anti-doublon même patient, progression |
 | Extraction | PDF texte via pypdf, PDF scanné/mixte et images JPG/JPEG/JFIF/PNG/WebP/BMP/TIFF (multi-pages) via RapidOCR intégré (pip, aucun Tesseract système), TXT UTF-8/UTF-16/Windows-1252 ; orientation EXIF et rotations 90/180/270 si lecture faible, contraste/netteté doux ; heuristiques génériques FR/AR/EN (ordonnance, bilan, imagerie, certificat, sortie, facture, liaison…) langue/date/catégorie/patient/âge/service/diagnostic/médicaments/montant/constantes/résumé, confiance 0 si non lu, type inconnu = « Autre » honnête |
-| Vue Scindée (US-04) | Original + calques OCR cliquables, fiche éditable, diff valeur_ia → valeur_validée, jauges cliniques, paraphe champ par champ, confirmation obligatoire, journal Correction_Logs, impression propre de la fiche |
+| Vue Scindée (US-04) | Barre verticale des patients (recherche par nom/prénom ou ID document + liste déroulante), original + calques OCR cliquables, fiche éditable avec valeur brute IA barrée en cas de correction, jauges cliniques, paraphe champ par champ, confirmation obligatoire, journal Correction_Logs séparé, export PDF professionnel de la fiche validée (champs validés uniquement, en-tête médecin/cabinet, paraphe) |
 | Recherche | Plein texte FR/AR sur texte OCR, résumé, champs, patient, dossier, CIN, téléphone, service ; filtres statut/langue/service/priorité/assigné |
 | Audit & export | Journal immuable des rectifications, journal d'accès admin (connexions, consultations, téléchargements, exports, validations), suppression d'un validé interdite, export JSON SIH, export dossier patient ZIP |
 | Statistiques | Documents par service et statut, périodes 7/30 jours, temps moyen import → validation, taux de rectification, utilisateurs actifs |
@@ -112,7 +119,7 @@ texte, Vue Scindée avec l'original, journaux d'audit et d'accès, exports.
   · `GET /api/documents/search?q=&statut=&langue=&categorie=&service=&priorite=&assigned_to=&tri=file`
 - `GET /api/documents/{id}` · `GET /api/documents/{id}/file`
 - `PUT /api/documents/{id}/validate` · `DELETE /api/documents/{id}`
-  · `GET /api/documents/{id}/export`
+  · `GET /api/documents/{id}/export` · `POST /api/documents/{id}/pdf`
 - `GET /api/stats` · `GET/PATCH /api/admin/users`
   · `POST /api/admin/users/{id}/reset-password`
   · `GET /api/admin/logs` · `GET /api/admin/audit-logs` · `GET /api/health`
@@ -157,6 +164,7 @@ MedDoc-AI/
     models.py        # 5 tables du Livrable 2 + paraphe + audit_logs
     security.py      # bcrypt + JWT + RBAC + politique de mot de passe
     extraction.py    # OCR RapidOCR + heuristiques FR/AR/EN
+    pdf_fiche.py     # PDF professionnel des fiches cliniques validées
     static/
       index.html     # coque du front
       css/app.css    # charte officielle (navy/émeraude/turquoise) + print
