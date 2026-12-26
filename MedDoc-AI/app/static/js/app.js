@@ -22,6 +22,7 @@ const state = {
   mobileTab: "data",
   signature: JSON.parse(localStorage.getItem("meddoc-paraphe") || "null"),
   searchTimer: null,
+  docSearch: "",
 };
 
 const MODEL_SIG = [
@@ -31,11 +32,11 @@ const MODEL_SIG = [
 if (!state.signature) state.signature = MODEL_SIG;
 
 const I18N = {
-  fr: { dashboard: "Tableau de bord", upload: "Importer un scan (OCR)", split: "Vue Scindée (US-04)",
+  fr: { dashboard: "Tableau de bord", upload: "Importer un scan (OCR)", split: "Vue Scindée",
     patients: "Dossiers Patients (SQL)", search: "Recherche Plein Texte", journal: "Journal Correction_Logs",
     validate: "Valider & Sauvegarder SQL", confirm: "Confirmer Validation Humaine (SQL)",
     waiting: "En attente contrôle humain", validated: "Fiches validées en base SQL" },
-  ar: { dashboard: "لوحة القيادة", upload: "استيراد مسح (OCR)", split: "العرض المقسم (US-04)",
+  ar: { dashboard: "لوحة القيادة", upload: "استيراد مسح (OCR)", split: "العرض المقسم",
     patients: "ملفات المرضى (SQL)", search: "البحث النصي الكامل", journal: "سجل التصحيحات Correction_Logs",
     validate: "التحقق والحفظ SQL", confirm: "تأكيد التحقق البشري (SQL)",
     waiting: "في انتظار المراجعة البشرية", validated: "ملفات موثقة في قاعدة SQL" },
@@ -338,7 +339,7 @@ function topbarHtml() {
     <button class="btn small" id="lang-toggle" type="button"><strong>FR</strong> | عربي</button>
     <span class="avatar" aria-hidden="true">${esc(initials(state.user.nom_complet))}</span>
     <span><strong>${esc(state.user.nom_complet)}</strong><br>
-      <span class="small muted">${esc(state.user.role)} • Binôme GDS</span></span>
+      <span class="small muted">${esc(state.user.role)}</span></span>
   </div>`;
 }
 
@@ -415,31 +416,145 @@ function bindDocRows(root = document) {
   }));
 }
 
+/* --- Graphiques SVG/CSS du tableau de bord --- */
+function donutHtml(pctRaw) {
+  const pct = Math.max(0, Math.min(100, Number(pctRaw) || 0));
+  const r = 54;
+  const circonference = 2 * Math.PI * r;
+  const arc = (pct / 100) * circonference;
+  const label = Number.isInteger(pct) ? pct : pct.toFixed(1);
+  return `<svg class="donut" viewBox="0 0 140 140" role="img" aria-label="Précision de l'IA : ${esc(label)} pour cent">
+    <circle class="donut-track" cx="70" cy="70" r="${r}"/>
+    <circle class="donut-arc" cx="70" cy="70" r="${r}"
+      stroke-dasharray="${arc.toFixed(2)} ${(circonference - arc).toFixed(2)}"
+      transform="rotate(-90 70 70)"/>
+    <text class="donut-num" x="70" y="70">${esc(label)}%</text>
+    <text class="donut-cap" x="70" y="90">précision IA</text>
+  </svg>`;
+}
+
+function courbeScansHtml(points) {
+  const pts = Array.isArray(points) ? points : [];
+  if (!pts.length) return `<div class="empty">Aucune donnée de scan.</div>`;
+  const w = 440, h = 190, padL = 30, padR = 16, padT = 18, padB = 34;
+  const innerW = w - padL - padR, innerH = h - padT - padB;
+  const valeurs = pts.map((p) => Number(p.count) || 0);
+  const maxReel = Math.max(0, ...valeurs);
+  const max = Math.max(1, maxReel);
+  const x = (i) => (pts.length <= 1 ? padL + innerW / 2 : padL + (i / (pts.length - 1)) * innerW);
+  const y = (v) => padT + innerH - (v / max) * innerH;
+  const coords = valeurs.map((v, i) => [x(i), y(v)]);
+  const ligne = coords.map((c, i) => `${i ? "L" : "M"}${c[0].toFixed(1)} ${c[1].toFixed(1)}`).join(" ");
+  const aire = `${ligne} L${coords[coords.length - 1][0].toFixed(1)} ${padT + innerH} L${coords[0][0].toFixed(1)} ${padT + innerH} Z`;
+  const pointsSvg = pts.map((p, i) => {
+    const [cx, cy] = coords[i];
+    const pic = maxReel > 0 && valeurs[i] === maxReel;
+    return `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${pic ? 6 : 4}" class="${pic ? "courbe-pic" : "courbe-pt"}"><title>${esc(p.label)} : ${esc(valeurs[i])} scan(s)</title></circle>`;
+  }).join("");
+  const labelsSvg = pts.map((p, i) =>
+    `<text x="${x(i).toFixed(1)}" y="${h - 10}" class="courbe-lbl" text-anchor="middle">${esc(p.label)}</text>`).join("");
+  const pics = pts.filter((p, i) => maxReel > 0 && valeurs[i] === maxReel);
+  const notePic = maxReel > 0
+    ? `<span>Jour le plus actif : <strong>${esc(pics.map((p) => p.label).join(", "))}</strong> — ${esc(maxReel)} scan(s)</span>`
+    : `<span>Aucun scan enregistré sur les 7 derniers jours.</span>`;
+  return `<svg class="courbe" viewBox="0 0 ${w} ${h}" role="img" aria-label="Nombre de fichiers scannés par jour sur les 7 derniers jours">
+      <defs><linearGradient id="courbe-fill" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0%" stop-color="#1AA384" stop-opacity=".30"/>
+        <stop offset="100%" stop-color="#1AA384" stop-opacity="0"/>
+      </linearGradient></defs>
+      <line x1="${padL}" y1="${padT + innerH}" x2="${padL + innerW}" y2="${padT + innerH}" class="courbe-axe"/>
+      <text x="${padL - 8}" y="${padT + innerH + 4}" class="courbe-grad" text-anchor="end">0</text>
+      ${maxReel > 0 ? `<text x="${padL - 8}" y="${padT + 4}" class="courbe-grad" text-anchor="end">${esc(maxReel)}</text>` : ""}
+      <path d="${aire}" fill="url(#courbe-fill)"/>
+      <path d="${ligne}" class="courbe-ligne"/>
+      ${pointsSvg}${labelsSvg}
+    </svg>
+    <p class="chart-note">${notePic}</p>`;
+}
+
+/* Échelle entière « ronde » pour l'axe Y (max 4 graduations). */
+function echelleAxe(valeurMax) {
+  const candidats = [1, 2, 5, 10, 20, 25, 50, 100, 200, 250, 500, 1000];
+  const pas = candidats.find((p) => Math.ceil(Math.max(1, valeurMax) / p) <= 4) || Math.ceil(Math.max(1, valeurMax) / 4);
+  return { max: Math.max(pas, Math.ceil(Math.max(1, valeurMax) / pas) * pas), pas };
+}
+
+/* Histogramme SVG façon diagramme en colonnes : axes + graduations, barres
+   accolées sur l'axe, noms des catégories et nombres en bas. */
+function colonnesSvg(items, ariaLabel) {
+  const w = 460, h = 220, padL = 48, padR = 14, padT = 14, padB = 54;
+  const innerW = w - padL - padR, innerH = h - padT - padB;
+  const valeurs = items.map((it) => Number(it.value) || 0);
+  const { max, pas } = echelleAxe(Math.max(0, ...valeurs));
+  const n = Math.max(1, items.length);
+  const slot = innerW / n;
+  const largeurBarre = n <= 2 ? slot * 0.3 : slot * 0.5;
+  const y = (v) => padT + innerH - (v / max) * innerH;
+  const x0 = padL, x1 = padL + innerW, yBas = padT + innerH;
+  let graduations = "";
+  for (let v = 0; v <= max + 1e-9; v += pas) {
+    const yy = y(v).toFixed(1);
+    graduations += `<line x1="${(x0 - 6).toFixed(1)}" y1="${yy}" x2="${x0}" y2="${yy}" class="chart-axis"/>`;
+    graduations += `<text x="${(x0 - 10).toFixed(1)}" y="${(Number(yy) + 4).toFixed(1)}" class="chart-tick" text-anchor="end">${esc(v)}</text>`;
+  }
+  const barres = items.map((it, i) => {
+    const v = Number(it.value) || 0;
+    const cx = x0 + slot * i + slot / 2;
+    const bh = Math.max(0, (v / max) * innerH);
+    const by = yBas - bh;
+    const bx = cx - largeurBarre / 2;
+    return `<g>
+      <rect x="${bx.toFixed(1)}" y="${by.toFixed(1)}" width="${largeurBarre.toFixed(1)}" height="${bh.toFixed(1)}" fill="${it.color}"><title>${esc(it.label)} : ${esc(v)}</title></rect>
+      <line x1="${cx.toFixed(1)}" y1="${yBas}" x2="${cx.toFixed(1)}" y2="${(yBas + 6).toFixed(1)}" class="chart-axis"/>
+      <text x="${cx.toFixed(1)}" y="${h - 26}" text-anchor="middle" class="chart-cat">${esc(it.label)}</text>
+      <text x="${cx.toFixed(1)}" y="${h - 8}" text-anchor="middle" class="chart-val">${esc(v)}</text>
+    </g>`;
+  }).join("");
+  const yMilieu = padT + innerH / 2;
+  return `<svg class="barchart" viewBox="0 0 ${w} ${h}" role="img" aria-label="${esc(ariaLabel)}">
+    <text x="14" y="${yMilieu}" text-anchor="middle" class="chart-ylabel" transform="rotate(-90 14 ${yMilieu})">Nombre</text>
+    <line x1="${x0}" y1="${padT}" x2="${x0}" y2="${yBas}" class="chart-axis"/>
+    <line x1="${x0}" y1="${yBas}" x2="${x1}" y2="${yBas}" class="chart-axis"/>
+    ${graduations}${barres}
+  </svg>`;
+}
+
+function barresIaHtml(champs) {
+  const c = champs || {};
+  const vrais = Number(c.ia_vrais) || 0;
+  const faux = Number(c.ia_faux) || 0;
+  const total = Number(c.total) || 0;
+  const items = [
+    { label: "Vrai", value: vrais, color: "#00BA38" },
+    { label: "Faux", value: faux, color: "#F8766D" },
+  ];
+  return `${colonnesSvg(items, `${vrais} champ(s) vrai(s) et ${faux} champ(s) faux`)}
+    <p class="chart-note">${esc(total)} champ(s) scanné(s) au total • erreurs corrigées par validation humaine</p>`;
+}
+
+function histogrammeHtml(types) {
+  const data = types || {};
+  const cles = ["Critique", "Urgente", "Normale", "Laboratoire", "Consultation", "Urgences"];
+  const couleurs = {
+    Critique: "#F8766D", Urgente: "#D89000", Normale: "#7CAE00",
+    Laboratoire: "#00BFC4", Consultation: "#00A9E0", Urgences: "#9590FF",
+  };
+  const items = cles.map((k) => ({ label: k, value: Number(data[k]) || 0, color: couleurs[k] }));
+  return colonnesSvg(items, "Histogramme des documents par type");
+}
+
 async function viewDashboard() {
   const s = state.stats;
-  const waiting = state.documents.filter((d) => d.statut !== "VALIDE");
-  const quotaPct = Math.min(100, Math.round((s.quota_jour.valides / s.quota_jour.objectif) * 100));
+  const q = s.quota_jour || { scannes: 0, controles: 0, en_attente: 0 };
+  const scannesJour = Number(q.scannes) || 0;
+  const controlesJour = Number(q.controles) || 0;
+  const attenteJour = Number(q.en_attente) || 0;
+  const pctControles = scannesJour ? Math.round((controlesJour / scannesJour) * 100) : 0;
+  const pctAttente = scannesJour ? Math.max(0, 100 - pctControles) : 0;
   return `
+  <div class="dash-zoom">
   <div class="page-head">
-    <div><h1>Bonjour, ${esc(state.user.nom_complet)}</h1>
-      <p class="muted" style="margin:6px 0 0">${esc(s.en_attente)} document(s) extrait(s) par l'IA attendent votre validation humaine obligatoire.</p></div>
-    <span class="spacer"></span>
-    <span class="small" style="text-align:end"><strong style="color:var(--emerald)">● Index FULLTEXT Bilingue FR/AR actif</strong><br>
-      <span class="tech">GET /api/documents/search • GET /api/stats</span></span>
-  </div>
-  <div class="grid-kpi">
-    <div class="card"><div class="muted small">Précision moyenne OCR/NLP</div>
-      <div class="num" style="font-family:var(--font-title);font-size:38px;font-weight:800;color:var(--navy)">${esc(s.precision_moyenne)}%</div>
-      <span class="small" style="color:var(--emerald);font-weight:700">↗ depuis la base SQL</span></div>
-    <div class="card"><div class="muted small">${esc(t("validated"))}</div>
-      <div class="num" style="font-family:var(--font-title);font-size:38px;font-weight:800;color:var(--navy)">${esc(s.fiches_validees)}</div>
-      <span class="small" style="color:var(--emerald);font-weight:700">+${esc(s.quota_jour.valides)} aujourd'hui</span></div>
-    <div class="card"><div class="muted small">${esc(t("waiting"))}</div>
-      <div class="num" style="font-family:var(--font-title);font-size:38px;font-weight:800;color:var(--navy)">${esc(s.en_attente)}</div>
-      <span class="small" style="color:var(--amber);font-weight:700">Priorité P1 (US-04)</span></div>
-    <div class="card"><div class="muted small">Documents Arabe RTL</div>
-      <div class="num" style="font-family:var(--font-title);font-size:38px;font-weight:800;color:var(--navy)">${esc(s.docs_arabes)}</div>
-      <span class="small" style="color:var(--emerald);font-weight:700">FR &amp; Arabe RTL</span></div>
+    <div><h1>Bonjour, ${esc(state.user.nom_complet)}</h1></div>
   </div>
   ${s.nb_alertes_critiques ? `<section class="alert-card" role="alert">
       <strong>⚠ ${esc(s.nb_alertes_critiques)} valeur(s) hors plage critique en attente de relecture</strong>
@@ -450,52 +565,60 @@ async function viewDashboard() {
         <strong>${esc(a.libelle)} : ${esc(a.valeur)}</strong>
         <span class="small muted">${esc(a.service)} • Priorité ${esc(a.priorite)}</span></div>`).join("")}
       </div></section>` : ""}
-  <section class="card" style="margin-bottom:16px" aria-label="File de travail clinique">
-    <div style="display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap">
-      <h2 style="font-size:19px">File de travail clinique</h2>
-      <span class="tech">Tri : priorité puis ancienneté • GET /api/documents/search?tri=file</span></div>
-    <div class="filters">
-      <span class="badge red">Critique : ${esc(s.par_priorite.Critique)}</span>
-      <span class="badge amber">Urgente : ${esc(s.par_priorite.Urgente)}</span>
-      <span class="badge navy">Normale : ${esc(s.par_priorite.Normale)}</span>
-      ${Object.entries(s.par_service).map(([service, nb]) =>
-        `<span class="badge teal">${esc(service)} : ${esc(nb)}</span>`).join("")}
-    </div>
-    <p class="small muted" style="margin:0">
-      7 jours : ${esc(s.periodes["7_jours"].importes)} importé(s), ${esc(s.periodes["7_jours"].valides)} validé(s) •
-      30 jours : ${esc(s.periodes["30_jours"].importes)} importé(s), ${esc(s.periodes["30_jours"].valides)} validé(s) •
-      Temps moyen import → validation : ${s.temps_moyen_validation_heures === null ? "—" : `${esc(s.temps_moyen_validation_heures)} h`} •
-      Taux de rectification : ${esc(s.taux_rectification)}% (${esc(s.champs_rectifies)}/${esc(s.champs_valides)} champs) •
-      Utilisateurs actifs : ${esc(s.utilisateurs_actifs)}
-    </p>
-  </section>
-  <div class="grid-2">
+  <div class="dash-charts">
+    <section class="card chart-card donut-card" aria-label="Précision de l'IA">
+      <h2 class="chart-title">Précision de l'IA</h2>
+      ${donutHtml(s.precision_moyenne)}
+      <p class="chart-note" style="text-align:center">Confiance moyenne OCR/NLP • ${esc(s.total_documents)} document(s)</p>
+    </section>
+    <section class="card chart-card" aria-label="Fichiers scannés par jour">
+      <h2 class="chart-title">Fichiers scannés par jour</h2>
+      ${courbeScansHtml(s.scans_par_jour)}
+    </section>
+    <section class="card chart-card" aria-label="Champs scannés par l'IA">
+      <h2 class="chart-title">Champs scannés par l'IA</h2>
+      ${barresIaHtml(s.champs)}
+    </section>
+  </div>
+  <div class="dash-mid">
     <section class="quota" aria-label="Quota de validation">
       <div style="display:flex;justify-content:space-between;gap:10px"><strong>Quota de validation médicale du jour</strong><span aria-hidden="true">🛡</span></div>
-      <div class="big" style="margin:22px 0 6px">${esc(s.quota_jour.valides)} <span style="font-size:26px;opacity:.75">/ ${esc(s.quota_jour.objectif)} dossiers</span></div>
-      <div style="display:flex;justify-content:space-between" class="small"><span>${esc(s.en_attente)} scan(s) restant(s)</span><span>Service Cardio</span></div>
-      <div class="progress" style="margin:12px 0;background:rgba(255,255,255,.25)"><i style="width:${quotaPct}%"></i></div>
-      <p class="small" style="margin:0">${esc(quotaPct)}% • Vérification humaine obligatoire avant indexation SQL.</p>
-      <button class="btn" data-nav="upload" type="button" style="margin-top:18px">+ Importer Scan</button>
-    </section>
-    <section class="card" aria-label="Flux documentaire">
-      <div style="display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap">
-        <h2 style="font-size:20px">Flux Documentaire Patient &amp; Constantes Détectées</h2>
-        <span class="muted small">${esc(s.total_documents)} documents indexés • ${esc(s.patients)} patients</span></div>
-      <div class="filters" role="group" aria-label="Filtres rapides">
-        <button class="chip" data-dash-filter="" aria-pressed="true" type="button">Tous ${esc(s.total_documents)}</button>
-        <button class="chip" data-dash-filter="EXTRAIT_IA" type="button">À vérifier IA ${esc(s.en_attente)}</button>
-        <button class="chip" data-dash-filter="VALIDE" type="button">Validés SQL ${esc(s.fiches_validees)}</button>
-        <button class="chip" data-dash-filter="AR" type="button">Bilingue عربي ${esc(s.docs_arabes)}</button>
-        <button class="chip" data-dash-filter="P:Critique" type="button">Critique ${esc(s.par_priorite.Critique)}</button>
-        <button class="chip" data-dash-filter="P:Urgente" type="button">Urgente ${esc(s.par_priorite.Urgente)}</button>
+      <div class="big" style="margin:20px 0 4px">${esc(scannesJour)} <span style="font-size:24px;opacity:.82">dossier(s) scanné(s) aujourd'hui</span></div>
+      <div class="quota-bar" role="img" aria-label="${esc(controlesJour)} contrôlé(s) et ${esc(attenteJour)} en attente aujourd'hui">
+        <i class="done" style="width:${pctControles}%"></i><i class="wait" style="width:${pctAttente}%"></i>
       </div>
-      <div id="dash-docs">
-        ${state.documents.length ? state.documents.map(docRowHtml).join("")
-          : `<div class="empty">Aucun document stocké pour l'instant.<br>Importez un scan pour commencer (POST /api/documents/upload).</div>`}
+      <div style="display:flex;justify-content:space-between;gap:8px;margin-top:8px" class="small">
+        <span>✓ ${esc(controlesJour)} contrôlé(s)</span>
+        <span>${attenteJour ? `⏳ ${esc(attenteJour)} en attente` : (scannesJour ? "À jour" : "Aucun scan aujourd'hui")}</span>
       </div>
-      <p class="tech">${esc(s.total_documents)} documents stockés en base SQL + fichiers dans data/uploads • traçabilité SQL à chaque étape.</p>
+      <p class="small" style="margin:14px 0 0;opacity:.9">${attenteJour
+        ? "Des documents scannés aujourd'hui restent en attente de contrôle."
+        : (scannesJour ? "Tous les dossiers scannés aujourd'hui sont contrôlés." : "Aucun dossier scanné aujourd'hui pour le moment.")} Vérification humaine obligatoire avant indexation SQL.</p>
+      <button class="btn" data-nav="upload" type="button" style="margin-top:16px">+ Importer Scan</button>
     </section>
+    <section class="card chart-card" aria-label="Histogramme des documents par type">
+      <h2 class="chart-title">Répartition des documents par type</h2>
+      ${histogrammeHtml(s.histogramme_types)}
+    </section>
+  </div>
+  <section class="card" aria-label="Flux documentaire">
+    <div style="display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap">
+      <h2 style="font-size:20px">Flux Documentaire Patient &amp; Constantes Détectées</h2>
+      <span class="muted small">${esc(s.total_documents)} documents indexés • ${esc(s.patients)} patients</span></div>
+    <div class="filters" role="group" aria-label="Filtres rapides">
+      <button class="chip" data-dash-filter="" aria-pressed="true" type="button">Tous ${esc(s.total_documents)}</button>
+      <button class="chip" data-dash-filter="EXTRAIT_IA" type="button">À vérifier IA ${esc(s.en_attente)}</button>
+      <button class="chip" data-dash-filter="VALIDE" type="button">Validés SQL ${esc(s.fiches_validees)}</button>
+      <button class="chip" data-dash-filter="AR" type="button">Bilingue عربي ${esc(s.docs_arabes)}</button>
+      <button class="chip" data-dash-filter="P:Critique" type="button">Critique ${esc(s.par_priorite.Critique)}</button>
+      <button class="chip" data-dash-filter="P:Urgente" type="button">Urgente ${esc(s.par_priorite.Urgente)}</button>
+    </div>
+    <div id="dash-docs">
+      ${state.documents.length ? state.documents.map(docRowHtml).join("")
+        : `<div class="empty">Aucun document stocké pour l'instant.<br>Importez un scan pour commencer (POST /api/documents/upload).</div>`}
+    </div>
+    <p class="tech">${esc(s.total_documents)} documents stockés en base SQL + fichiers dans data/uploads • traçabilité SQL à chaque étape.</p>
+  </section>
   </div>`;
 }
 
@@ -959,6 +1082,35 @@ function bindAdmin() {
 }
 
 /* ============================== VUE SCINDÉE / PARAPHE (3A/3B) ============================== */
+const nomPatient = (doc) => doc.patient
+  ? `${doc.patient.prenom || ""} ${doc.patient.nom || ""}`.trim()
+  : (doc.categorie || "Sans patient");
+
+function filtrerDocs(q) {
+  const norm = (s) => String(s ?? "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+  const nq = norm(q).trim();
+  if (!nq) return state.documents;
+  const numerique = /^\d+$/.test(nq);
+  return state.documents.filter((doc) => {
+    const nom = norm(nomPatient(doc));
+    const code = norm(doc.code);
+    const dossier = norm(doc.patient && doc.patient.num_dossier);
+    return nom.includes(nq) || code.includes(nq) || dossier.includes(nq)
+      || (numerique && String(doc.id) === nq);
+  });
+}
+
+function patientItemHtml(doc, activeId) {
+  const valide = doc.statut === "VALIDE";
+  return `
+    <button type="button" class="patient-item ${doc.id === activeId ? "active" : ""}"
+      data-queue="${doc.id}" aria-pressed="${doc.id === activeId}">
+      <span class="p-name">${esc(nomPatient(doc))}</span>
+      <span class="p-meta">${esc(doc.code)}${doc.patient && doc.patient.num_dossier ? ` • ${esc(doc.patient.num_dossier)}` : ""}</span>
+      <span class="p-stat ${valide ? "ok" : ""}">${valide ? "✓ Validé" : `${esc(doc.nb_paraphes)}/${esc(doc.nb_champs)} paraphes`}</span>
+    </button>`;
+}
+
 async function viewVerify() {
   const waiting = state.documents.filter((d) => d.statut !== "VALIDE");
   const targetId = state.pendingDocId
@@ -966,8 +1118,7 @@ async function viewVerify() {
     || (state.documents[0] && state.documents[0].id);
   state.pendingDocId = null;
   if (!targetId) {
-    return `<div class="page-head"><div><h1>Validation en Vue Scindée (US-04)</h1></div></div>
-      <div class="empty">Aucun document stocké. Importez un scan pour commencer la validation humaine.</div>`;
+    return `<div class="empty">Aucun document stocké. Importez un scan pour commencer la validation humaine.</div>`;
   }
   const data = await api(`/api/documents/${targetId}`);
   const d = data.document;
@@ -976,11 +1127,12 @@ async function viewVerify() {
   state.activeField = d.champs.length ? d.champs[0].id : null;
   state.zoom = 100;
 
-  const queue = state.documents.map((doc) => `
-    <button type="button" data-queue="${doc.id}" aria-pressed="${doc.id === d.id}">
-      ${esc(doc.code)} • ${esc(doc.patient ? `${doc.patient.prenom} ${doc.patient.nom}` : doc.categorie)}
-      ${doc.statut === "VALIDE" ? "✓" : `(${esc(doc.nb_paraphes)}/${esc(doc.nb_champs)})`}
-    </button>`).join("");
+  const docsFiltres = filtrerDocs(state.docSearch);
+  const patientItems = docsFiltres.length
+    ? docsFiltres.map((doc) => patientItemHtml(doc, d.id)).join("")
+    : `<p class="small muted" style="padding:8px 4px;margin:0">Aucun patient trouvé pour « ${esc(state.docSearch)} ».</p>`;
+  const selectOptions = state.documents.map((doc) => `
+    <option value="${doc.id}" ${doc.id === d.id ? "selected" : ""}>${esc(nomPatient(doc))} — ${esc(doc.code)}${doc.statut === "VALIDE" ? " ✓" : ""}</option>`).join("");
 
   const isImage = d.mime_type.startsWith("image/");
   const viewerInner = isImage
@@ -998,79 +1150,82 @@ async function viewVerify() {
     <div class="entry"><strong>LOG#${esc(log.id)}</strong> • ${esc(log.auteur || "")} • ${esc((log.created_at || "").replace("T", " ").slice(0, 19))}<br>
       champ : ${esc(log.nom_champ)} — <s>${esc(log.ancienne_valeur)}</s> → <strong>${esc(log.nouvelle_valeur)}</strong><br>
       <span class="tech" style="color:#9AD3B8">ancienne_valeur → nouvelle_valeur • Export JSON (SIH / HL7 FHIR)</span></div>`).join("")
-    : `<p class="small">Aucune correction journalisée pour ce document.</p>`;
+    : `<p class="small" style="margin:0">Aucune correction journalisée pour ce document.</p>`;
 
   return `
-  <div class="page-head">
-    <div><h1>Validation en Vue Scindée — ${esc(d.code)}</h1>
-      <p class="muted" style="margin:6px 0 0">Dossiers Patients / ${esc(d.patient ? `${d.patient.prenom} ${d.patient.nom} • ${d.patient.num_dossier}` : "Sans patient")}</p>
-      <p class="tech" style="margin:4px 0 0">PUT /api/documents/${d.id}/validate • Documents, Extracted_Fields, Correction_Logs</p>
-      <p class="small muted" style="margin:6px 0 0">${esc(d.service)} • ${esc(d.type_document || d.categorie)} • ${esc(d.source)}
-        ${d.assigne_a ? ` • Assigné à ${esc(d.assigne_a)}` : ""}${d.statut !== "VALIDE" && d.attente ? ` • ⏳ ${esc(d.attente.libelle)}` : ""}
-        ${d.patient && d.patient.cin ? ` • CIN ${esc(d.patient.cin)}` : ""}${d.patient && d.patient.couverture ? ` • ${esc(d.patient.couverture)}` : ""}</p>
-      ${d.alertes_critiques && d.alertes_critiques.length ? `<div class="error-box" role="alert" style="margin-top:10px">
-        ⚠ ${d.alertes_critiques.map((a) => `${esc(a.libelle)} : ${esc(a.valeur)}`).join(" • ")}
-        — valeur(s) hors plage critique définie, à revérifier sur l'original. Pas un diagnostic.</div>` : ""}</div>
-    <span class="spacer"></span>
-    <span style="text-align:end">
-      <button class="btn primary" id="validate-top" type="button" ${d.statut === "VALIDE" ? "disabled" : ""}>${esc(t("validate"))}</button><br>
-      <span style="display:inline-block;margin-top:8px">${statutBadge(d)} ${prioriteBadge(d)} ${alerteBadge(d)}</span>
-    </span>
-  </div>
-  <div class="queue" role="group" aria-label="File de vérification">${queue}</div>
-  <div class="mobile-tabs" role="group" aria-label="Affichage mobile">
-    <button type="button" data-mtab="scan" aria-pressed="${state.mobileTab === "scan"}">Scan Original</button>
-    <button type="button" data-mtab="data" aria-pressed="${state.mobileTab === "data"}">Données IA &amp; Audit</button>
-  </div>
-  <div class="split">
-    <section class="viewer" id="viewer-pane" aria-label="Document original">
-      <div class="viewer-bar">
-        <span aria-hidden="true">🗎</span><span class="fname">${esc(d.fichier_nom_original)} (Page 1/1)</span>
-        <button type="button" id="zoom-out" aria-label="Réduire le zoom">−</button>
-        <span class="num" id="zoom-label">100%</span>
-        <button type="button" id="zoom-in" aria-label="Augmenter le zoom">+</button>
-        <button type="button" id="fullscreen" aria-label="Plein écran">⛶</button>
+  <div class="verify-grid">
+    <aside class="patient-rail" aria-label="Patients et documents scannés">
+      <div class="rail-head">
+        <h2>Patients</h2>
+        <span class="badge navy">${state.documents.length}</span>
       </div>
-      <div class="scan-wrap" id="scan-wrap">
-        <div class="scan-inner" id="scan-inner">${viewerInner}${zones}</div>
+      <label class="rail-label" for="patient-search">Recherche par nom, prénom ou ID document</label>
+      <input id="patient-search" class="input" type="search" autocomplete="off"
+        placeholder="Ex. Bennani, Amine, DOC-2050…" value="${esc(state.docSearch)}"
+        aria-label="Rechercher un patient par nom, prénom ou identifiant de document">
+      <label class="rail-label" for="patient-select">Liste déroulante des documents</label>
+      <select id="patient-select" class="input" aria-label="Choisir un patient dans la liste">${selectOptions}</select>
+      <div class="patient-list" id="patient-list" role="list">${patientItems}</div>
+    </aside>
+    <div class="verify-main">
+      <div class="mobile-tabs" role="group" aria-label="Affichage mobile">
+        <button type="button" data-mtab="scan" aria-pressed="${state.mobileTab === "scan"}">Scan Original</button>
+        <button type="button" data-mtab="data" aria-pressed="${state.mobileTab === "data"}">Données IA &amp; Audit</button>
       </div>
-      <div class="viewer-foot">
-        <span>● Zones OCR réelles affichées : ${esc(d.champs.filter((f) => f.zone).length)} (aucune zone inventée)</span>
-        <span>OCR &lt;80% : contrôle renforcé</span>
-      </div>
-      <p class="tech" style="color:#B9CBD9">${esc(d.note_extraction)} • GET /api/documents/${d.id}/file (authentifié)</p>
-    </section>
-    <section id="data-pane" aria-label="Fiche clinique pré-remplie par l'IA">
-      <div class="card">
-        <div style="display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap">
-          <div><h2 style="font-size:22px">Fiche Clinique Pré-remplie par l'IA</h2>
-            <p class="tech" style="margin:4px 0 0">Extracted_Fields • Vérification avant confirmation finale</p></div>
-          <button class="btn small" id="open-pad" type="button">Mon paraphe ${sigSvg("", state.signature).replace('width="92" height="46"', 'width="46" height="23"')}</button>
-        </div>
-        <div style="display:flex;justify-content:space-between;gap:10px;margin-top:16px">
-          <strong style="color:var(--emerald)">Confiance globale ${esc(d.confiance_globale)}%</strong>
-          <span class="small muted">Paraphes <strong class="num" id="paraphe-count">${esc(state.paraphes.size)}/${esc(d.champs.length)}</strong> champs</span>
-        </div>
-        <div class="progress" style="margin:8px 0 4px"><i id="paraphe-bar" style="width:${d.champs.length ? (state.paraphes.size / d.champs.length) * 100 : 0}%"></i></div>
-        <p class="small muted">${esc(d.resume)}</p>
-        <div id="fields">${fieldsHtml}</div>
-        <section class="journal" aria-label="Journal d'audit">
-          <h3>Journal d'audit médico-légal automatique (Correction_Logs)</h3>
-          <div id="journal-entries">${journalHtml}</div>
+      <div class="split">
+        <section class="viewer" id="viewer-pane" aria-label="Document original">
+          <div class="viewer-bar">
+            <span aria-hidden="true">🗎</span><span class="fname">${esc(d.fichier_nom_original)} (Page 1/1)</span>
+            <button type="button" id="zoom-out" aria-label="Réduire le zoom">−</button>
+            <span class="num" id="zoom-label">100%</span>
+            <button type="button" id="zoom-in" aria-label="Augmenter le zoom">+</button>
+            <button type="button" id="fullscreen" aria-label="Plein écran">⛶</button>
+          </div>
+          <div class="scan-wrap" id="scan-wrap">
+            <div class="scan-inner" id="scan-inner">${viewerInner}${zones}</div>
+          </div>
+          <div class="viewer-foot">
+            <span>● ${esc(d.champs.filter((f) => f.zone).length)} zone(s) OCR affichée(s)</span>
+            <span>OCR &lt;80% : contrôle renforcé</span>
+          </div>
         </section>
-        <label class="confirm-row">
-          <input type="checkbox" id="confirm-check" ${d.statut === "VALIDE" ? "checked disabled" : ""}>
-          <span>Je confirme avoir vérifié le scan et corrigé les données cliniques. Validation humaine obligatoire.</span>
-        </label>
-        <div class="action-row">
-          <button class="btn" id="export-json" type="button">Export JSON SIH</button>
-          <button class="btn" id="print-fiche" type="button">🖨 Imprimer la fiche</button>
-          <button class="btn primary" id="validate-main" type="button" style="min-height:54px" ${d.statut === "VALIDE" ? "disabled" : ""}>
-            ${d.statut === "VALIDE" ? "✓ VALIDÉ SQL" : `${esc(t("confirm"))} ✓`}</button>
-        </div>
-        ${d.statut !== "VALIDE" ? `<button class="btn small" id="delete-doc" type="button" style="margin-top:12px;color:var(--red)">Supprimer ce brouillon (DELETE)</button>` : ""}
+        <section id="data-pane" aria-label="Fiche clinique pré-remplie par l'IA">
+          <div class="card">
+            ${d.alertes_critiques && d.alertes_critiques.length ? `<div class="error-box" role="alert" style="margin-bottom:14px">
+              ⚠ ${d.alertes_critiques.map((a) => `${esc(a.libelle)} : ${esc(a.valeur)}`).join(" • ")}
+              — valeur(s) hors plage critique définie, à revérifier sur l'original. Pas un diagnostic.</div>` : ""}
+            <div style="display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap">
+              <div><h2 style="font-size:22px">Fiche Clinique Pré-remplie par l'IA</h2>
+                <p class="small muted" style="margin:4px 0 0">Vérifiez la valeur brute de l'IA, corrigez-la si nécessaire, puis paraphez chaque champ.</p></div>
+              <button class="btn small" id="open-pad" type="button">Mon paraphe ${sigSvg("", state.signature).replace('width="92" height="46"', 'width="46" height="23"')}</button>
+            </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px">${statutBadge(d)} ${prioriteBadge(d)} ${alerteBadge(d)}</div>
+            <div style="display:flex;justify-content:space-between;gap:10px;margin-top:16px">
+              <strong style="color:var(--emerald)">Confiance globale ${esc(d.confiance_globale)}%</strong>
+              <span class="small muted">Paraphes <strong class="num" id="paraphe-count">${esc(state.paraphes.size)}/${esc(d.champs.length)}</strong> champs</span>
+            </div>
+            <div class="progress" style="margin:8px 0 4px"><i id="paraphe-bar" style="width:${d.champs.length ? (state.paraphes.size / d.champs.length) * 100 : 0}%"></i></div>
+            <p class="small muted">${esc(d.resume)}</p>
+            <div id="fields">${fieldsHtml}</div>
+            <label class="confirm-row">
+              <input type="checkbox" id="confirm-check" ${d.statut === "VALIDE" ? "checked disabled" : ""}>
+              <span>Je confirme avoir vérifié le scan et corrigé les données cliniques. Validation humaine obligatoire.</span>
+            </label>
+            <div class="action-row">
+              <button class="btn" id="export-json" type="button">Export JSON SIH</button>
+              <button class="btn" id="pdf-fiche" type="button" ${d.statut === "VALIDE" ? "" : "disabled title=\"Disponible après la validation du document\""}>📄 Fiche PDF validée</button>
+              <button class="btn primary" id="validate-main" type="button" style="min-height:54px" ${d.statut === "VALIDE" ? "disabled" : ""}>
+                ${d.statut === "VALIDE" ? "✓ VALIDÉ SQL" : `${esc(t("confirm"))} ✓`}</button>
+            </div>
+            ${d.statut !== "VALIDE" ? `<button class="btn small" id="delete-doc" type="button" style="margin-top:12px;color:var(--red)">Supprimer ce brouillon</button>` : ""}
+          </div>
+          <section class="journal journal-sep" aria-label="Journal des logs d'audit">
+            <h3>Journal des LOGS — audit médico-légal (Correction_Logs)</h3>
+            <div id="journal-entries">${journalHtml}</div>
+          </section>
+        </section>
       </div>
-    </section>
+    </div>
   </div>
   <dialog id="pad-dialog" aria-labelledby="pad-title">
     <h2 id="pad-title" style="font-size:22px">Mon paraphe</h2>
@@ -1088,33 +1243,40 @@ async function viewVerify() {
 function fieldCardHtml(d, f) {
   const signed = state.paraphes.has(f.id);
   const low = f.score_confiance < 80;
-  const changed = f.valeur_validee !== f.valeur_ia;
-  const rtl = /[\u0600-\u06FF]/.test(f.valeur_validee);
+  const val = String(f.valeur_validee ?? "");
+  const ia = String(f.valeur_ia ?? "");
+  const changed = val.trim() !== ia.trim();
+  const locked = d.statut === "VALIDE";
+  const rtl = /[\u0600-\u06FF]/.test(val || ia);
+  const flagLabel = changed ? (signed || locked ? "Faux par IA" : "Valeur IA barrée") : "";
   return `
-  <article class="field-card ${low && !signed ? "low" : ""} ${signed ? "signed" : ""} ${f.id === state.activeField ? "active" : ""}"
+  <article class="field-card ${low && !signed ? "low" : ""} ${signed ? "signed" : ""} ${changed ? "corrected" : ""} ${f.id === state.activeField ? "active" : ""}"
       data-field-card="${f.id}" ${rtl ? 'dir="rtl"' : ""}>
     <div class="field-head">
       <h3>${esc(f.libelle)}</h3>
       <span class="badge ${low ? "amber" : "green"}">${f.score_confiance <= 0 ? "⚠ Non lu par l'OCR — à compléter" : low ? "⚠ Confiance faible — à vérifier" : "Lu par l'OCR — à vérifier"}${f.score_confiance > 0 ? ` ${esc(f.score_confiance)}%` : ""}</span>
-      ${changed ? '<span class="badge amber">CHAMP RECTIFIÉ PAR LE MÉDECIN</span>' : ""}
+      <span class="badge ${signed || locked ? "red" : "amber"}" data-ia-flag="${f.id}" ${changed ? "" : "hidden"}>${flagLabel}</span>
       <span style="flex:1"></span>
       <span class="tech">${esc(f.nom_champ)}</span>
     </div>
-    <div class="diff">
-      <div class="box ia"><div class="lbl">valeur_ia brute${f.score_confiance > 0 ? ` • OCR ${esc(f.score_confiance)}%` : " • non lu"}</div>
-        <div class="ia-val" ${rtl ? 'dir="rtl"' : ""}>${esc(f.valeur_ia)}</div></div>
+    <div class="diff ${changed ? "changed" : ""}" data-diff="${f.id}">
+      <div class="box ia"><div class="lbl">Valeur brute IA${f.score_confiance > 0 ? ` • OCR ${esc(f.score_confiance)}%` : " • non lu"}</div>
+        <div class="ia-val ${changed ? "struck" : ""}" data-ia-val="${f.id}" ${rtl ? 'dir="rtl"' : ""}>${esc(f.valeur_ia)}</div></div>
       <span class="arrow" aria-hidden="true">→</span>
-      <div class="box val"><div class="lbl">valeur_validée ${signed ? "• ✓ PARAPHÉ" : "• à parapher"}</div>
-        <input data-field-input="${f.id}" value="${esc(f.valeur_validee)}"
-          ${d.statut === "VALIDE" ? "readonly" : ""} ${rtl ? 'dir="rtl"' : ""}
-          aria-label="Valeur validée : ${esc(f.libelle)}"></div>
+      ${signed || locked
+        ? `<div class="box val signed-val"><div class="lbl">Valeur validée ${changed ? "• faux par IA corrigé" : "• conforme IA"}</div>
+             <div class="val-ok" data-val-ok="${f.id}" ${rtl ? 'dir="rtl"' : ""}>${esc(val)}</div></div>`
+        : `<div class="box val"><div class="lbl">Valeur à valider • modifiable</div>
+             <input data-field-input="${f.id}" value="${esc(val)}" ${rtl ? 'dir="rtl"' : ""}
+               aria-label="Valeur à valider : ${esc(f.libelle)}"></div>`}
     </div>
     ${gaugeHtml(f)}
-    <div style="display:flex;align-items:center;gap:12px;margin-top:10px;flex-wrap:wrap">
-      ${signed
+    <div class="field-foot">
+      ${signed || locked
         ? `<span data-sig-slot="${f.id}">${sigSvg()}</span>
+           <span class="valide-chip" title="Valeur relue, corrigée si besoin et paraphée">✓ Valeur validée</span>
            <span class="small" style="color:var(--emerald);font-weight:700">Paraphé par ${esc(state.user.nom_complet)}</span>
-           ${d.statut !== "VALIDE" ? `<button class="btn small" data-unparaphe="${f.id}" type="button">Retirer le paraphe</button>` : ""}`
+           ${!locked ? `<button class="btn small" data-unparaphe="${f.id}" type="button">Retirer le paraphe</button>` : ""}`
         : `<button class="btn ${low ? "navy" : "primary"} small" data-paraphe="${f.id}" type="button">✒ Parapher ce champ</button>
            <span class="small muted">Entrée dans le champ = parapher et avancer</span>`}
     </div>
@@ -1145,10 +1307,34 @@ function bindVerify() {
   const d = state.currentDoc;
   if (!d) return;
 
-  $$("[data-queue]").forEach((btn) => btn.addEventListener("click", () => {
-    state.pendingDocId = Number(btn.dataset.queue);
+  /* Barre verticale des patients : recherche lettre par lettre + liste déroulante. */
+  const searchInput = $("#patient-search");
+  const patientList = $("#patient-list");
+  if (searchInput) searchInput.addEventListener("input", () => {
+    state.docSearch = searchInput.value;
+    if (!patientList) return;
+    const docs = filtrerDocs(state.docSearch);
+    patientList.innerHTML = docs.length
+      ? docs.map((doc) => patientItemHtml(doc, d.id)).join("")
+      : `<p class="small muted" style="padding:8px 4px;margin:0">Aucun patient trouvé pour « ${esc(state.docSearch)} ».</p>`;
+  });
+  if (patientList) patientList.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-queue]");
+    if (!btn) return;
+    const id = Number(btn.dataset.queue);
+    if (id === d.id) return;
+    state.pendingDocId = id;
+    state.docSearch = "";
     renderApp("verify");
-  }));
+  });
+  const patientSelect = $("#patient-select");
+  if (patientSelect) patientSelect.addEventListener("change", () => {
+    const id = Number(patientSelect.value);
+    if (id === d.id) return;
+    state.pendingDocId = id;
+    state.docSearch = "";
+    renderApp("verify");
+  });
 
   const applyMobileTab = () => {
     if (window.innerWidth > 820) return;
@@ -1232,7 +1418,21 @@ function bindVerify() {
       };
       input.oninput = () => {
         const field = d.champs.find((f) => f.id === Number(input.dataset.fieldInput));
-        if (field) field.valeur_validee = input.value;
+        if (!field) return;
+        field.valeur_validee = input.value;
+        const changed = input.value.trim() !== String(field.valeur_ia ?? "").trim();
+        const diff = $(`[data-diff="${field.id}"]`);
+        if (diff) diff.classList.toggle("changed", changed);
+        const iaEl = $(`[data-ia-val="${field.id}"]`);
+        if (iaEl) iaEl.classList.toggle("struck", changed);
+        const flag = $(`[data-ia-flag="${field.id}"]`);
+        if (flag) {
+          flag.hidden = !changed;
+          flag.textContent = changed ? "Valeur IA barrée" : "";
+          flag.className = "badge amber";
+        }
+        const card = $(`[data-field-card="${field.id}"]`);
+        if (card) card.classList.toggle("corrected", changed);
       };
     });
     $$("[data-field-card]").forEach((card) => {
@@ -1274,8 +1474,6 @@ function bindVerify() {
     } catch (err) { toast(err.message); }
   };
   $("#validate-main").addEventListener("click", doValidate);
-  const top = $("#validate-top");
-  if (top) top.addEventListener("click", doValidate);
 
   $("#export-json").addEventListener("click", async () => {
     try {
@@ -1292,8 +1490,35 @@ function bindVerify() {
     } catch (err) { toast(err.message); }
   });
 
-  const printBtn = $("#print-fiche");
-  if (printBtn) printBtn.addEventListener("click", () => window.print());
+  const pdfBtn = $("#pdf-fiche");
+  if (pdfBtn) pdfBtn.addEventListener("click", async () => {
+    if (d.statut !== "VALIDE") return;
+    pdfBtn.disabled = true;
+    try {
+      const res = await fetch(`/api/documents/${d.id}/pdf`, {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ paraphe: state.signature || [] }),
+      });
+      if (!res.ok) {
+        let detail = `PDF refusé (${res.status})`;
+        try { const j = await res.json(); if (j && j.detail) detail = j.detail; } catch { /* ignore */ }
+        throw new Error(detail);
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `${d.code}-fiche-clinique.pdf`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 2000);
+      toast(`Fiche PDF ${d.code} téléchargée (champs validés uniquement)`);
+    } catch (err) { toast(err.message); }
+    finally { pdfBtn.disabled = false; }
+  });
   const deleteBtn = $("#delete-doc");
   if (deleteBtn) deleteBtn.addEventListener("click", async () => {
     if (!confirm(`Supprimer le brouillon ${d.code} ? Un document validé ne peut jamais être supprimé.`)) return;

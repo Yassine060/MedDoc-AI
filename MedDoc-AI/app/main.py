@@ -27,10 +27,12 @@ from .clinique import (
     normaliser_telephone_maroc, valider_choix,
 )
 from .config import (
+    CABINET_ADRESSE, CABINET_NOM, CABINET_TELEPHONE,
     COOKIE_SECURE, DEFAULT_SECRET_KEY, IS_PRODUCTION, LOGIN_LOCKOUT_MINUTES,
     LOGIN_MAX_FAILURES, MAX_BATCH_FILES, MAX_UPLOAD_BYTES, SECRET_KEY,
     TOKEN_COOKIE, TOKEN_TTL_HOURS, UPLOAD_DIR,
 )
+from .pdf_fiche import generer_pdf_fiche
 from .database import get_db, init_db
 from .extraction import analyze, extract_document
 from .models import AuditLog, CorrectionLog, Document, ExtractedField, Patient, User
@@ -145,6 +147,10 @@ class FieldValidateIn(BaseModel):
 class ValidateIn(BaseModel):
     confirmation: bool = False
     champs: list[FieldValidateIn] = []
+
+
+class PdfIn(BaseModel):
+    paraphe: list[str] = Field(default_factory=list)
 
 
 class UserPatchIn(BaseModel):
@@ -950,6 +956,38 @@ def delete_document(document_id: int, request: Request, db: Session = Depends(ge
     return {"ok": True}
 
 
+@app.post("/api/documents/{document_id}/pdf")
+def pdf_document(document_id: int, payload: PdfIn, request: Request,
+                 db: Session = Depends(get_db), user: User = Depends(current_user)):
+    """PDF professionnel : uniquement les champs remplis et validés (paraphés)."""
+    document = _get_document(db, document_id)
+    if document.statut != "VALIDE":
+        raise HTTPException(
+            status_code=400,
+            detail="PDF disponible uniquement après la validation du document",
+        )
+    champs_valides = [
+        f for f in document.fields
+        if f.paraphe_at is not None and (f.valeur_validee or "").strip()
+    ]
+    if not champs_valides:
+        raise HTTPException(status_code=400, detail="Aucun champ validé à imprimer")
+    medecin = db.get(User, document.validated_by) if document.validated_by else None
+    if medecin is None:
+        medecin = user
+    contenu = generer_pdf_fiche(
+        document, medecin.nom_complet, champs_valides,
+        cabinet={"nom": CABINET_NOM, "adresse": CABINET_ADRESSE,
+                 "telephone": CABINET_TELEPHONE},
+        signature=payload.paraphe,
+    )
+    audit(db, user, "EXPORT_PDF", f"Fiche PDF {document.code}",
+          document_id=document.id, patient_id=document.patient_id, request=request)
+    return Response(content=contenu, media_type="application/pdf", headers={
+        "Content-Disposition": f'attachment; filename="{document.code}-fiche-clinique.pdf"'
+    })
+
+
 @app.get("/api/documents/{document_id}/export")
 def export_document(document_id: int, request: Request, db: Session = Depends(get_db),
                     user: User = Depends(current_user)):
@@ -995,11 +1033,42 @@ def stats(db: Session = Depends(get_db), user: User = Depends(current_user)):
     valides_aujourdhui = sum(
         1 for d in valides if d.validated_at and _aware(d.validated_at).date() == today
     )
+    docs_aujourdhui = [
+        d for d in documents if _aware(d.created_at) and _aware(d.created_at).date() == today
+    ]
+    controles_aujourdhui = sum(1 for d in docs_aujourdhui if d.statut == "VALIDE")
     par_priorite = {p: sum(1 for d in attente if d.priorite == p)
                     for p in ("Critique", "Urgente", "Normale")}
     par_service = {}
     for d in attente:
         par_service[d.service or "Autre"] = par_service.get(d.service or "Autre", 0) + 1
+
+    # Scans par jour (7 derniers jours, jours sans scan inclus à 0) pour la courbe.
+    scans_par_jour = []
+    for decalage in range(6, -1, -1):
+        jour = today - timedelta(days=decalage)
+        scans_par_jour.append({
+            "date": jour.isoformat(),
+            "label": jour.strftime("%d/%m"),
+            "count": sum(
+                1 for d in documents
+                if _aware(d.created_at) and _aware(d.created_at).date() == jour
+            ),
+        })
+
+    # Histogramme par type : priorités + services demandés (tous documents).
+    histo_priorite = {p: sum(1 for d in documents if d.priorite == p)
+                      for p in ("Critique", "Urgente", "Normale")}
+    histo_service = {}
+    for d in documents:
+        cle = d.service or "Autre"
+        histo_service[cle] = histo_service.get(cle, 0) + 1
+    histogramme_types = {
+        **histo_priorite,
+        "Laboratoire": histo_service.get("Laboratoire", 0),
+        "Consultation": histo_service.get("Consultation", 0),
+        "Urgences": histo_service.get("Urgences", 0),
+    }
     par_statut = {}
     for d in documents:
         par_statut[d.statut] = par_statut.get(d.statut, 0) + 1
@@ -1037,7 +1106,19 @@ def stats(db: Session = Depends(get_db), user: User = Depends(current_user)):
         "en_attente": len(attente), "docs_arabes": docs_arabes,
         "precision_moyenne": precision,
         "patients": db.query(Patient).count(),
-        "quota_jour": {"valides": valides_aujourdhui, "objectif": 15},
+        "quota_jour": {
+            "scannes": len(docs_aujourdhui),
+            "controles": controles_aujourdhui,
+            "en_attente": len(docs_aujourdhui) - controles_aujourdhui,
+            "valides": valides_aujourdhui,
+        },
+        "scans_par_jour": scans_par_jour,
+        "histogramme_types": histogramme_types,
+        "champs": {
+            "total": len(champs),
+            "ia_vrais": len(champs_valides) - len(rectifies),
+            "ia_faux": len(rectifies),
+        },
         "par_priorite": par_priorite,
         "par_service": par_service,
         "par_statut": par_statut,

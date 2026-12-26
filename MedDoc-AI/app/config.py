@@ -22,3 +22,10 @@ MAX_BATCH_FILES = int(os.environ.get("MEDDOC_MAX_BATCH_FILES", "20"))
 LOGIN_MAX_FAILURES = int(os.environ.get("MEDDOC_LOGIN_MAX_FAILURES", "5"))
 LOGIN_LOCKOUT_MINUTES = int(os.environ.get("MEDDOC_LOGIN_LOCKOUT_MINUTES", "15"))
 PASSWORD_MIN_LENGTH = int(os.environ.get("MEDDOC_PASSWORD_MIN_LENGTH", "10"))
+
+# Identité du cabinet imprimée sur les fiches PDF validées (en-tête / pied de page).
+CABINET_NOM = os.environ.get("MEDDOC_CABINET_NOM", "Cabinet Médical MedDoc")
+CABINET_ADRESSE = os.environ.get(
+    "MEDDOC_CABINET_ADRESSE", "12, Avenue Hassan II, Casablanca, Maroc"
+)
+CABINET_TELEPHONE = os.environ.get("MEDDOC_CABINET_TELEPHONE", "+212 5 22 00 00 00")
