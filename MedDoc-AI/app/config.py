@@ -17,7 +17,7 @@ TOKEN_TTL_HOURS = int(os.environ.get("TOKEN_TTL_HOURS", "12"))
 COOKIE_SECURE = os.environ.get("MEDDOC_COOKIE_SECURE", "").strip().lower() in {
     "1", "true", "yes", "oui",
 } or IS_PRODUCTION
-MAX_UPLOAD_BYTES = 10 * 1024 * 1024  # 10 Mo
+MAX_UPLOAD_BYTES = 25 * 1024 * 1024  # 25 Mo (scans TIFF/PDF multipages)
 MAX_BATCH_FILES = int(os.environ.get("MEDDOC_MAX_BATCH_FILES", "20"))
 LOGIN_MAX_FAILURES = int(os.environ.get("MEDDOC_LOGIN_MAX_FAILURES", "5"))
 LOGIN_LOCKOUT_MINUTES = int(os.environ.get("MEDDOC_LOGIN_LOCKOUT_MINUTES", "15"))

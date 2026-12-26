@@ -6,3 +6,6 @@ PyJWT==2.10.1
 bcrypt==4.2.1
 python-multipart==0.0.20
 pypdf==5.1.0
+Pillow==13.0.0
+rapidocr[rtl]==3.10.1
+onnxruntime==1.32.0

@@ -1,0 +1,35 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Secrets et configuration locale (garder uniquement l'exemple)
+.env
+.env.*
+!.env.example
+
+# Données MedDoc : base, documents patients, sauvegardes, exports
+# Ne jamais envoyer ces fichiers sur GitHub.
+data/*.db
+data/*.sqlite
+data/*.sqlite3
+*.db
+*.sqlite
+*.sqlite3
+data/uploads/*
+!data/.gitkeep
+data/backups/
+sauvegardes/
+meddoc-sauvegarde-*.zip
+exports/
+*.zip
+
+# Système / éditeurs
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

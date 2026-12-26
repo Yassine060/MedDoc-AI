@@ -33,6 +33,7 @@ _COLONNES_AJOUTEES = [
     ("documents", "assigned_to", "INTEGER"),
     ("documents", "source", "VARCHAR(40) NOT NULL DEFAULT 'Import fichier'"),
     ("documents", "sha256", "VARCHAR(64)"),
+    ("extracted_fields", "zone_json", "TEXT"),
 ]
 
 

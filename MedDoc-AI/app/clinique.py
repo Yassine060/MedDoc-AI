@@ -15,10 +15,7 @@ PRIORITES = ["Normale", "Urgente", "Critique"]
 PRIORITE_RANG = {"Critique": 0, "Urgente": 1, "Normale": 2}
 SOURCES = ["Scan", "Import fichier", "Photo mobile"]
 COUVERTURES = ["CNSS", "CNOPS", "AMO", "Mutuelle privée", "Sans couverture", "Autre"]
-TYPES_DOCUMENT = [
-    "Bilan biologique", "Ordonnance", "Compte rendu", "Certificat médical",
-    "Imagerie", "Lettre de liaison", "Autre",
-]
+TYPES_DOCUMENT = ["Bilan biologique", "Ordonnance", "Compte rendu", "Compte rendu opératoire", "Certificat médical", "Imagerie", "Lettre de sortie", "Fiche d'urgence", "Dossier de suivi", "Questionnaire médical", "Lettre de liaison", "Facture médicale", "Autre"]
 
 # Seuils d'alerte de relecture (pas des seuils de diagnostic). Ils sont
 # volontairement prudents et doivent être validés par la clinique utilisatrice.

@@ -32,7 +32,7 @@ from .config import (
     TOKEN_COOKIE, TOKEN_TTL_HOURS, UPLOAD_DIR,
 )
 from .database import get_db, init_db
-from .extraction import analyze, extract_text
+from .extraction import analyze, extract_document
 from .models import AuditLog, CorrectionLog, Document, ExtractedField, Patient, User
 from .security import (
     create_token, current_user, hash_password, require_admin,
@@ -81,9 +81,25 @@ ALLOWED = {
     ".png": ("image/png", b"\x89PNG"),
     ".jpg": ("image/jpeg", b"\xff\xd8"),
     ".jpeg": ("image/jpeg", b"\xff\xd8"),
+    ".jfif": ("image/jpeg", b"\xff\xd8"),
+    ".webp": ("image/webp", b"RIFF"),
+    ".bmp": ("image/bmp", b"BM"),
+    ".tif": ("image/tiff", None),
+    ".tiff": ("image/tiff", None),
     ".txt": ("text/plain; charset=utf-8", None),
     ".svg": ("image/svg+xml", None),
 }
+FORMATS_ACCEPTES = "PDF, JPG, JPEG, JFIF, PNG, WebP, BMP, TIFF ou TXT"
+
+
+def _signature_valide(extension: str, content: bytes) -> bool:
+    """Contrôle de signature adapté aux formats à en-tête variable."""
+    if extension == ".webp":
+        return len(content) >= 12 and content[:4] == b"RIFF" and content[8:12] == b"WEBP"
+    if extension in (".tif", ".tiff"):
+        return content[:4] in (b"II*\x00", b"MM\x00*")
+    signature = ALLOWED[extension][1]
+    return signature is None or content.startswith(signature)
 
 
 # ---------------------------------------------------------------- schémas
@@ -156,6 +172,7 @@ def field_out(f: ExtractedField) -> dict:
         "valeur_ia": f.valeur_ia, "valeur_validee": f.valeur_validee,
         "score_confiance": f.score_confiance, "ordre": f.ordre, "unite": f.unite,
         "reference_min": f.reference_min, "reference_max": f.reference_max,
+        "zone": json.loads(f.zone_json) if getattr(f, "zone_json", None) else None,
         "paraphe_at": f.paraphe_at.isoformat() if f.paraphe_at else None,
         "paraphe_by": f.paraphe_by,
     }
@@ -573,17 +590,17 @@ async def _stocker_document(file: UploadFile, patient, user: User, db: Session,
     if extension not in ALLOWED or extension == ".svg":
         raise HTTPException(
             status_code=400,
-            detail=f"{original} : format refusé, PDF, JPG, JPEG, PNG ou TXT seulement",
+            detail=f"{original} : format refusé, {FORMATS_ACCEPTES} seulement",
         )
     content = await file.read()
     if len(content) > MAX_UPLOAD_BYTES:
         raise HTTPException(
-            status_code=413, detail=f"{original} : fichier trop lourd, 10 Mo maximum"
+            status_code=413, detail=f"{original} : fichier trop lourd, 25 Mo maximum"
         )
     if not content:
         raise HTTPException(status_code=400, detail=f"{original} : fichier vide")
-    mime, signature = ALLOWED[extension]
-    if signature and not content.startswith(signature):
+    mime = ALLOWED[extension][0]
+    if not _signature_valide(extension, content):
         raise HTTPException(
             status_code=400,
             detail=f"{original} : signature binaire invalide pour cette extension",
@@ -610,8 +627,9 @@ async def _stocker_document(file: UploadFile, patient, user: User, db: Session,
     stored_path = UPLOAD_DIR / stored_name
     stored_path.write_bytes(content)
     try:
-        text, note = extract_text(stored_path, extension)
-        analysis = analyze(text, original)
+        extraction = extract_document(stored_path, extension)
+        text, note = extraction["text"], extraction["note"]
+        analysis = analyze(text, original, extraction["lines"])
         categorie = type_document or analysis["categorie"]
         document = Document(
             code=f"DOC-TEMP-{secrets.token_hex(4)}",
@@ -646,6 +664,7 @@ async def _stocker_document(file: UploadFile, patient, user: User, db: Session,
                 unite=champ.get("unite"),
                 reference_min=champ.get("reference_min"),
                 reference_max=champ.get("reference_max"),
+                zone_json=json.dumps(champ["zone"]) if champ.get("zone") else None,
             ))
         db.commit()
     except Exception:
@@ -832,14 +851,25 @@ def get_document(document_id: int, request: Request, db: Session = Depends(get_d
 
 
 @app.get("/api/documents/{document_id}/file")
-def document_file(document_id: int, request: Request, db: Session = Depends(get_db),
+def document_file(document_id: int, request: Request, preview: int = 0,
+                  db: Session = Depends(get_db),
                   user: User = Depends(current_user)):
     document = _get_document(db, document_id)
     path = UPLOAD_DIR / Path(document.fichier_stocke).name
     if not path.is_file():
         raise HTTPException(status_code=404, detail="Fichier original absent du stockage")
-    audit(db, user, "TELECHARGEMENT_ORIGINAL", f"Original {document.code}",
+    audit(db, user, "APERCU_ORIGINAL" if preview else "TELECHARGEMENT_ORIGINAL",
+          f"Original {document.code}",
           document_id=document.id, patient_id=document.patient_id, request=request)
+    if preview and document.mime_type in ("image/tiff", "image/bmp"):
+        try:
+            from PIL import Image, ImageOps
+            buffer = io.BytesIO()
+            with Image.open(path) as image:
+                ImageOps.exif_transpose(image).convert("RGB").save(buffer, "PNG")
+            return Response(buffer.getvalue(), media_type="image/png")
+        except Exception:
+            pass  # repli honnête : servir l'original tel quel
     return FileResponse(path, media_type=document.mime_type,
                         filename=document.fichier_nom_original)
 

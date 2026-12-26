@@ -109,6 +109,7 @@ class ExtractedField(Base):
     unite = Column(String(30), nullable=True)
     reference_min = Column(Float, nullable=True)
     reference_max = Column(Float, nullable=True)
+    zone_json = Column(Text, nullable=True)  # zone OCR réelle {x,y,w,h} en %
     paraphe_at = Column(DateTime, nullable=True)
     paraphe_by = Column(Integer, ForeignKey("users.id"), nullable=True)
 

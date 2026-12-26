@@ -1,6 +1,6 @@
 # MedDoc AI — Numérisation intelligente des documents médicaux
 
-Plateforme web d'extraction automatique (OCR/NLP bilingue FR/AR), de
+Plateforme web d'extraction automatique (OCR/NLP FR/AR/EN), de
 structuration SQL et de **validation humaine obligatoire en Vue Scindée**
 (paraphe champ par champ) des documents médicaux papier et scannés.
 Projet construit de zéro à partir du Livrable 2 (charte graphique officielle,
@@ -17,6 +17,14 @@ puis durci pour un usage terrain réel dans une clinique au Maroc.
 ## Démarrage rapide — Windows (PowerShell)
 
 Prérequis : Python 3.11 ou plus récent installé (cocher « Add Python to PATH »).
+
+**Le plus simple : double-cliquer sur `LANCER.bat`** dans le dossier du
+projet. Il crée l'environnement Python si besoin, installe les
+dépendances, prépare les données de démonstration et démarre le serveur.
+Laisser la fenêtre ouverte pendant l'utilisation, puis ouvrir
+<http://127.0.0.1:8000>. Pour arrêter : Ctrl+C dans la fenêtre.
+
+Ou manuellement, une commande à la fois :
 
 ```powershell
 cd MedDoc-AI
@@ -87,7 +95,7 @@ texte, Vue Scindée avec l'original, journaux d'audit et d'accès, exports.
 | File clinique | Service (Laboratoire, Cardiologie, Radiologie/Imagerie, Urgences, Consultation, Chirurgie, Maternité, Autre), type de document, priorité Normale/Urgente/Critique, assignation médecin/secrétaire, source Scan/Import fichier/Photo mobile, tri priorité puis ancienneté, âge d'attente, compteurs par priorité et service |
 | Alertes relecture | Constante hors plage critique définie (glycémie, hémoglobine, HbA1c, plaquettes, potassium, créatinine, tension) signalée au dashboard et sur la fiche, à revérifier sur l'original — jamais un diagnostic |
 | Import en lot | Plusieurs fichiers en glisser-déposer ou sélection multiple, photo mobile acceptée, résultat par fichier (importé/doublon/erreur), SHA-256 anti-doublon même patient, progression |
-| Extraction | PDF natif via pypdf, TXT direct, images/PDF scannés via Tesseract fra+ara si installé ; heuristiques langue/date/catégorie/patient/constantes/résumé |
+| Extraction | PDF texte via pypdf, PDF scanné/mixte et images JPG/JPEG/JFIF/PNG/WebP/BMP/TIFF (multi-pages) via RapidOCR intégré (pip, aucun Tesseract système), TXT UTF-8/UTF-16/Windows-1252 ; orientation EXIF et rotations 90/180/270 si lecture faible, contraste/netteté doux ; heuristiques génériques FR/AR/EN (ordonnance, bilan, imagerie, certificat, sortie, facture, liaison…) langue/date/catégorie/patient/âge/service/diagnostic/médicaments/montant/constantes/résumé, confiance 0 si non lu, type inconnu = « Autre » honnête |
 | Vue Scindée (US-04) | Original + calques OCR cliquables, fiche éditable, diff valeur_ia → valeur_validée, jauges cliniques, paraphe champ par champ, confirmation obligatoire, journal Correction_Logs, impression propre de la fiche |
 | Recherche | Plein texte FR/AR sur texte OCR, résumé, champs, patient, dossier, CIN, téléphone, service ; filtres statut/langue/service/priorité/assigné |
 | Audit & export | Journal immuable des rectifications, journal d'accès admin (connexions, consultations, téléchargements, exports, validations), suppression d'un validé interdite, export JSON SIH, export dossier patient ZIP |
@@ -148,7 +156,7 @@ MedDoc-AI/
     database.py      # SQLAlchemy (SQLite / PostgreSQL) + migration douce
     models.py        # 5 tables du Livrable 2 + paraphe + audit_logs
     security.py      # bcrypt + JWT + RBAC + politique de mot de passe
-    extraction.py    # OCR/NLP heuristiques FR/AR
+    extraction.py    # OCR RapidOCR + heuristiques FR/AR/EN
     static/
       index.html     # coque du front
       css/app.css    # charte officielle (navy/émeraude/turquoise) + print
@@ -176,7 +184,7 @@ python -m pytest tests -q
 docker compose up --build
 ```
 
-L'image installe Tesseract (français + arabe), lance le seed puis l'API sur
+L'image installe les dépendances Python (dont RapidOCR), lance le seed puis l'API sur
 le port 8000 ; les données persistent dans le volume `meddoc_data`.
 En production, définir `SECRET_KEY` et `MEDDOC_ENV=production` et placer
 un reverse proxy HTTPS devant (voir `docs/DEPLOIEMENT-CLINIQUE.md`).
@@ -186,13 +194,16 @@ un reverse proxy HTTPS devant (voir `docs/DEPLOIEMENT-CLINIQUE.md`).
 - L'extraction repose sur des heuristiques (regex, mots-clés) : suffisante
   pour démontrer la chaîne complète, remplaçable par un modèle NLP/LLM sans
   changer l'API. Elle ne remplace jamais la validation humaine.
-- OCR des images et PDF scannés : nécessite le binaire **Tesseract**
-  (paquets `tesseract-ocr-fra` et `tesseract-ocr-ara`) sur le poste, ou
-  l'image Docker fournie. Sans Tesseract, l'import fonctionne quand même :
-  les champs sont créés « à compléter » avec confiance basse.
-- Les calques OCR de la Vue Scindée sont des zones approximatives par champ
-  (l'extraction ne fournit pas de coordonnées pixel) ; cliquer un calque
-  surligne le champ correspondant et inversement.
+- OCR des images et PDF scannés : **RapidOCR** est installé par pip avec le
+  projet (environ 120 Mo téléchargés à la première installation, modèle
+  arabe d'environ 8 Mo inclus dans cette préparation). Aucun Tesseract
+  système n'est requis sous Windows. L'imprimé français/arabe/anglais est
+  bien lu ; le manuscrit, les formulaires denses et les photos floues ou
+  de travers restent faibles et doivent être complétés à la main.
+- Les zones de la Vue Scindée sont les coordonnées réelles des lignes OCR
+  quand elles existent ; aucune zone n'est inventée. Un champ non lu
+  affiche « Non lu par l'OCR » avec une confiance de 0, pas un faux
+  pourcentage.
 - Recherche plein texte en `LIKE` insensible à la casse ; en production
   PostgreSQL, passer à un index GIN/`tsvector`.
 - Les alertes de valeurs critiques sont des aides à la relecture, pas un

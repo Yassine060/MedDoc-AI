@@ -132,7 +132,7 @@ function renderAuth(mode = "login", error = "") {
       <section>
         <span class="pill">Plateforme GED médicale bilingue • Human-in-the-Loop</span>
         <h1 style="margin:18px 0 14px">Passez du dossier papier à la donnée clinique structurée en moins d'une seconde.</h1>
-        <p class="muted" style="font-size:17px">Extraction automatique OCR + NLP (Français / Arabe), pré-remplissage des constantes médicales et validation humaine obligatoire en vue scindée (US-04).</p>
+        <p class="muted" style="font-size:17px">Extraction automatique OCR + NLP (Français / Arabe / Anglais), pré-remplissage des constantes médicales et validation humaine obligatoire en vue scindée (US-04).</p>
         <div class="kpi-row">
           <div class="kpi dark"><div class="small">Fiabilité Clinique (US-04)</div>
             <div class="big">100% <span style="font-size:15px">Zéro erreur</span></div>
@@ -144,8 +144,8 @@ function renderAuth(mode = "login", error = "") {
             <div class="big">5 Tables</div><div class="small" style="color:var(--emerald);font-weight:700">● Correction_Logs actif</div></div>
         </div>
         <div class="steps">
-          <div><b>01</b><br><strong>Import</strong><br><span class="muted">PDF, JPG, PNG</span></div>
-          <div><b>02</b><br><strong>OCR IA</strong><br><span class="muted">Texte FR/Arabe</span></div>
+          <div><b>01</b><br><strong>Import</strong><br><span class="muted">PDF, JPG, PNG, WebP, TIFF</span></div>
+          <div><b>02</b><br><strong>OCR IA</strong><br><span class="muted">Texte FR/AR/EN</span></div>
           <div><b>03</b><br><strong>NLP/LLM</strong><br><span class="muted">Dates &amp; Constantes</span></div>
           <div><b>04</b><br><strong>Vue Scindée</strong><br><span class="muted">Contrôle Humain</span></div>
           <div><b>05</b><br><strong>Base SQL</strong><br><span class="muted">Index + Audit</span></div>
@@ -189,7 +189,7 @@ function renderAuth(mode = "login", error = "") {
           ✓ Consultation du scan original vs fiche IA<br>
           ✓ Rectification / validation finale avec journal d'audit SQL
         </div>
-        <p class="tech" style="margin-top:14px">Comptes démo (après seed) : medecin@meddoc.local, secretaire@meddoc.local, admin@meddoc.local — mot de passe MedDoc2026! (à changer).</p>
+        ${["localhost", "127.0.0.1"].includes(location.hostname) ? `<p class="tech" style="margin-top:14px">Comptes démo (après seed) : medecin@meddoc.local, secretaire@meddoc.local, admin@meddoc.local — mot de passe MedDoc2026! (à changer).</p>` : ""}
       </section>
     </div>
     <div class="auth-foot">
@@ -666,8 +666,8 @@ async function viewUpload() {
         <div class="upload-drop" id="drop">
           <div style="font-size:38px" aria-hidden="true">⛶</div>
           <strong>Glissez un ou plusieurs scans ici, ou choisissez les fichiers</strong>
-          <p class="small muted">PDF, JPG, JPEG, PNG, TXT — 10 Mo par fichier. Sur téléphone, la caméra peut être proposée pour photographier le document.</p>
-          <input type="file" id="up-file" accept=".pdf,.jpg,.jpeg,.png,.txt,image/*" multiple required aria-label="Fichiers à importer">
+          <p class="small muted">PDF, JPG, JPEG, JFIF, PNG, WebP, BMP, TIFF, TXT — 25 Mo par fichier. Sur téléphone, la caméra peut être proposée pour photographier le document.</p>
+          <input type="file" id="up-file" accept=".pdf,.jpg,.jpeg,.jfif,.png,.webp,.bmp,.tif,.tiff,.txt,image/*" multiple required aria-label="Fichiers à importer">
           <p class="small muted" id="up-count">Aucun fichier sélectionné</p>
         </div>
         <div><label class="flabel" for="up-patient">Patient du dossier</label>
@@ -687,7 +687,7 @@ async function viewUpload() {
           <div><label class="flabel" for="up-type">Type de document</label>
             <select class="input" id="up-type">
               <option value="">Détection automatique IA</option>
-              ${["Bilan biologique", "Ordonnance", "Compte rendu", "Certificat médical", "Imagerie", "Lettre de liaison", "Autre"]
+              ${["Bilan biologique", "Ordonnance", "Compte rendu", "Compte rendu opératoire", "Certificat médical", "Imagerie", "Lettre de sortie", "Fiche d'urgence", "Dossier de suivi", "Questionnaire médical", "Lettre de liaison", "Facture médicale", "Autre"]
                 .map((v) => `<option>${esc(v)}</option>`).join("")}
             </select></div>
           <div><label class="flabel" for="up-assigne">Assigner à</label>
@@ -708,7 +708,7 @@ async function viewUpload() {
       <h2 style="font-size:19px;margin-bottom:10px">Résultat d'import et d'extraction</h2>
       <p class="muted">Chaque fichier donne un résultat clair : importé, doublon ou erreur. Les documents stockés apparaissent dans la file de travail, triés par priorité puis ancienneté.</p>
       <div class="ok-box">Pipeline : Import → OCR IA → NLP → Vue Scindée → Base SQL.<br>
-      <span class="small">Images et PDF scannés : OCR Tesseract fra+ara si installé sur le poste, sinon champs à compléter manuellement.</span></div>
+      <span class="small">Images (JPG/JFIF/PNG/WebP/BMP/TIFF) et PDF scannés : OCR RapidOCR intégré au projet, français/arabe/anglais. Le manuscrit reste à vérifier champ par champ.</span></div>
     </section>
   </div>`;
 }
@@ -984,13 +984,13 @@ async function viewVerify() {
 
   const isImage = d.mime_type.startsWith("image/");
   const viewerInner = isImage
-    ? `<img src="/api/documents/${d.id}/file" alt="Scan original ${esc(d.fichier_nom_original)}">`
+    ? `<img src="/api/documents/${d.id}/file?preview=1" alt="Scan original ${esc(d.fichier_nom_original)}">`
     : `<iframe src="/api/documents/${d.id}/file" title="Scan original ${esc(d.fichier_nom_original)}"></iframe>`;
-  const zones = d.champs.map((f, i) => `
+  const zones = d.champs.filter((f) => f.zone).map((f, i) => `
     <button type="button" class="zone ${f.score_confiance < 80 ? "low" : ""} ${f.id === state.activeField ? "active" : ""}"
-      data-zone="${f.id}" style="top:${6 + i * (84 / Math.max(1, d.champs.length))}%;height:${Math.min(20, 80 / Math.max(1, d.champs.length))}%"
-      aria-label="Zone OCR ${i + 1} : ${esc(f.libelle)}, confiance ${esc(f.score_confiance)} pour cent">
-      <span class="ztag">#${i + 1} · ${esc(f.libelle.toUpperCase())} · ${esc(f.score_confiance)}%</span>
+      data-zone="${f.id}" style="left:${f.zone.x}%;top:${f.zone.y}%;width:${f.zone.w}%;height:${Math.max(f.zone.h, 2.5)}%"
+      aria-label="Zone OCR réelle : ${esc(f.libelle)}, confiance ${esc(f.score_confiance)} pour cent">
+      <span class="ztag">${esc(f.libelle.toUpperCase())} · ${esc(f.score_confiance)}%</span>
     </button>`).join("");
 
   const fieldsHtml = d.champs.map((f) => fieldCardHtml(d, f)).join("");
@@ -1035,7 +1035,7 @@ async function viewVerify() {
         <div class="scan-inner" id="scan-inner">${viewerInner}${zones}</div>
       </div>
       <div class="viewer-foot">
-        <span>● Calques OCR actifs : ${esc(d.champs.length)} (zones approximatives)</span>
+        <span>● Zones OCR réelles affichées : ${esc(d.champs.filter((f) => f.zone).length)} (aucune zone inventée)</span>
         <span>OCR &lt;80% : contrôle renforcé</span>
       </div>
       <p class="tech" style="color:#B9CBD9">${esc(d.note_extraction)} • GET /api/documents/${d.id}/file (authentifié)</p>
@@ -1095,13 +1095,13 @@ function fieldCardHtml(d, f) {
       data-field-card="${f.id}" ${rtl ? 'dir="rtl"' : ""}>
     <div class="field-head">
       <h3>${esc(f.libelle)}</h3>
-      <span class="badge ${low ? "amber" : "green"}">${low ? "⚠ Confiance faible — à vérifier" : "Exact"} ${esc(f.score_confiance)}%</span>
+      <span class="badge ${low ? "amber" : "green"}">${f.score_confiance <= 0 ? "⚠ Non lu par l'OCR — à compléter" : low ? "⚠ Confiance faible — à vérifier" : "Lu par l'OCR — à vérifier"}${f.score_confiance > 0 ? ` ${esc(f.score_confiance)}%` : ""}</span>
       ${changed ? '<span class="badge amber">CHAMP RECTIFIÉ PAR LE MÉDECIN</span>' : ""}
       <span style="flex:1"></span>
       <span class="tech">${esc(f.nom_champ)}</span>
     </div>
     <div class="diff">
-      <div class="box ia"><div class="lbl">valeur_ia brute • OCR ${esc(f.score_confiance)}%</div>
+      <div class="box ia"><div class="lbl">valeur_ia brute${f.score_confiance > 0 ? ` • OCR ${esc(f.score_confiance)}%` : " • non lu"}</div>
         <div class="ia-val" ${rtl ? 'dir="rtl"' : ""}>${esc(f.valeur_ia)}</div></div>
       <span class="arrow" aria-hidden="true">→</span>
       <div class="box val"><div class="lbl">valeur_validée ${signed ? "• ✓ PARAPHÉ" : "• à parapher"}</div>

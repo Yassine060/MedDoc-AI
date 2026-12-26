@@ -9,6 +9,7 @@ Lancement : python -m scripts.seed
 """
 import hashlib
 import html
+import os
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -20,7 +21,7 @@ from app.database import SessionLocal, init_db  # noqa: E402
 from app.models import AuditLog, CorrectionLog, Document, ExtractedField, Patient, User  # noqa: E402
 from app.security import hash_password  # noqa: E402
 
-DEMO_PASSWORD = "MedDoc2026!"
+DEMO_PASSWORD = os.environ.get("MEDDOC_DEMO_PASSWORD", "MedDoc2026!")
 
 USERS = [
     ("Dr Yassine Rtaili", "medecin@meddoc.local", "medecin"),
