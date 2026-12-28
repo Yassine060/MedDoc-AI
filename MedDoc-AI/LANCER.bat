@@ -13,7 +13,7 @@ if not exist ".venv\Scripts\python.exe" (
     exit /b 1
   )
 )
-if not exist ".venv\.meddoc-installe-v3" (
+if not exist ".venv\.meddoc-installe-v4" (
   echo Premiere installation des dependances et du moteur OCR, patientez...
   echo Telechargement environ 120 Mo, une seule fois. Internet requis.
   ".venv\Scripts\python.exe" -m pip install -r requirements.txt
@@ -34,7 +34,7 @@ if not exist ".venv\.meddoc-installe-v3" (
     pause
     exit /b 1
   )
-  echo ok> ".venv\.meddoc-installe-v3"
+  echo ok> ".venv\.meddoc-installe-v4"
 ) else (
   echo Installation deja faite, demarrage direct.
 )

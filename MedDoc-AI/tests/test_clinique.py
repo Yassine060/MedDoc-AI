@@ -4,19 +4,12 @@ dossier patient, sauvegarde. Partage la base temporaire de test_api.py
 quand les deux fichiers tournent ensemble."""
 import io
 import os
+import sqlite3
 import subprocess
 import sys
-import tempfile
 import uuid
 import zipfile
 from pathlib import Path
-
-if "app.main" not in sys.modules:
-    TMP = tempfile.mkdtemp(prefix="meddoc-test-clinique-")
-    os.environ["MEDDOC_DATA_DIR"] = TMP
-    os.environ["MEDDOC_UPLOAD_DIR"] = str(Path(TMP) / "uploads")
-    os.environ["DATABASE_URL"] = f"sqlite:///{Path(TMP) / 'test.db'}"
-    os.environ["SECRET_KEY"] = "test-secret"
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -249,6 +242,13 @@ def test_changement_mot_de_passe_revoque_sessions():
 def test_sauvegarde_archive_lisible(tmp_path):
     sortie = tmp_path / "sauvegardes"
     env = dict(os.environ)
+    env.pop("MEDDOC_BACKUP_CHIFFRER", None)
+    # La sauvegarde SQLite est testée même quand la suite tourne sur PostgreSQL.
+    source_db = tmp_path / "source.db"
+    with sqlite3.connect(source_db) as conn:
+        conn.execute("CREATE TABLE temoin (x INTEGER)")
+        conn.execute("INSERT INTO temoin VALUES (1)")
+    env["DATABASE_URL"] = f"sqlite:///{source_db.as_posix()}"
     racine = Path(__file__).resolve().parent.parent
     res = subprocess.run(
         [sys.executable, "-m", "scripts.backup", "--output", str(sortie)],

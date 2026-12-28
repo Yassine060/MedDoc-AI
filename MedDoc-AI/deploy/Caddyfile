@@ -1,0 +1,29 @@
+# Reverse proxy HTTPS automatique (Caddy v2 + Let's Encrypt) devant MedDoc AI.
+# Installation : copier en /etc/caddy/Caddyfile, remplacer le domaine, recharger Caddy.
+# Le serveur MedDoc écoute uniquement sur 127.0.0.1:8000 (uvicorn --host 127.0.0.1).
+meddoc.clinique.example {
+	encode zstd gzip
+
+	request_body {
+		max_size 30MB
+	}
+
+	reverse_proxy 127.0.0.1:8000 {
+		header_up X-Forwarded-Proto {scheme}
+		header_up X-Forwarded-For {remote_host}
+		header_up X-Real-IP {remote_host}
+	}
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "SAMEORIGIN"
+		Referrer-Policy "no-referrer"
+		-Server
+	}
+
+	log {
+		output file /var/log/caddy/meddoc-access.log
+		format json
+	}
+}

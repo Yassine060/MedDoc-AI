@@ -5,7 +5,14 @@ services:
       - "8000:8000"
     environment:
       SECRET_KEY: ${SECRET_KEY:-dev-secret-a-changer-en-production}
+      MEDDOC_ENV: ${MEDDOC_ENV:-development}
       DATABASE_URL: sqlite:////app/data/meddoc.db
+      # Chiffrement au repos des originaux / PDF / sauvegardes (clé Fernet) :
+      MEDDOC_ENCRYPTION_KEY: ${MEDDOC_ENCRYPTION_KEY:-}
+      MEDDOC_BACKUP_DIR: /app/data/backups
+      MEDDOC_BACKUP_AUTO: ${MEDDOC_BACKUP_AUTO:-}
+      MEDDOC_BACKUP_KEEP: ${MEDDOC_BACKUP_KEEP:-14}
+      MEDDOC_FORCE_HTTPS: ${MEDDOC_FORCE_HTTPS:-0}
     volumes:
       - meddoc_data:/app/data
     restart: unless-stopped

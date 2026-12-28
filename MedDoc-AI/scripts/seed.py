@@ -11,14 +11,31 @@ import hashlib
 import html
 import os
 import sys
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from app.config import UPLOAD_DIR  # noqa: E402
+from app.audit import ajouter_entree  # noqa: E402
+from app.crypto import ecrire_fichier, lire_fichier  # noqa: E402
+from app.recherche import reconstruire_index  # noqa: E402
+
+from app.config import (  # noqa: E402
+    CABINET_ADRESSE,
+    CABINET_NOM,
+    CABINET_TELEPHONE,
+    UPLOAD_DIR,
+)
 from app.database import SessionLocal, init_db  # noqa: E402
-from app.models import AuditLog, CorrectionLog, Document, ExtractedField, Patient, User  # noqa: E402
+from app.models import (  # noqa: E402
+    AuditLog,
+    Cabinet,
+    CorrectionLog,
+    Document,
+    ExtractedField,
+    Patient,
+    User,
+)
 from app.security import hash_password  # noqa: E402
 
 DEMO_PASSWORD = os.environ.get("MEDDOC_DEMO_PASSWORD", "MedDoc2026!")
@@ -186,6 +203,14 @@ def main():
     UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
     db = SessionLocal()
     try:
+        cabinet = db.query(Cabinet).order_by(Cabinet.id).first()
+        if cabinet is None:
+            cabinet = Cabinet(
+                nom=CABINET_NOM, adresse=CABINET_ADRESSE, telephone=CABINET_TELEPHONE,
+                specialite="Médecine générale", actif=1,
+            )
+            db.add(cabinet)
+            db.flush()
         users = {}
         for nom, email, role in USERS:
             user = db.query(User).filter(User.email == email).first()
@@ -194,6 +219,11 @@ def main():
                             password_hash=hash_password(DEMO_PASSWORD))
                 db.add(user)
                 db.flush()
+            # Rattache les comptes existants au cabinet et renseigne le médecin.
+            if not user.cabinet_id:
+                user.cabinet_id = cabinet.id
+            if role == "medecin" and not user.specialite:
+                user.specialite = "Médecine générale"
             users[role] = user
 
         patients = {}
@@ -226,12 +256,12 @@ def main():
                 if not existant.sha256:
                     chemin = UPLOAD_DIR / existant.fichier_stocke
                     if chemin.is_file():
-                        existant.sha256 = hashlib.sha256(chemin.read_bytes()).hexdigest()
+                        existant.sha256 = hashlib.sha256(lire_fichier(chemin)).hexdigest()
                 continue
             title, subtitle, lines, rtl = spec["scan"]
             svg = scan_svg(title, subtitle, lines, rtl)
             stored = f"demo-{spec['code'].lower()}.svg"
-            (UPLOAD_DIR / stored).write_text(svg, encoding="utf-8")
+            ecrire_fichier(UPLOAD_DIR / stored, svg.encode("utf-8"))  # chiffré au repos
             document = Document(
                 service=spec.get("service", "Autre"),
                 type_document=spec["categorie"],
@@ -249,7 +279,7 @@ def main():
                 confiance_globale=spec["confiance"],
                 note_extraction="Document de démonstration (seed)",
                 validated_by=medecin.id if spec["statut"] == "VALIDE" else None,
-                validated_at=datetime.now(timezone.utc) if spec["statut"] == "VALIDE" else None,
+                validated_at=datetime.now(UTC) if spec["statut"] == "VALIDE" else None,
             )
             db.add(document)
             db.flush()
@@ -262,7 +292,7 @@ def main():
                     valeur_ia=valeur_ia, valeur_validee=valeur_validee,
                     score_confiance=float(conf), unite=unite,
                     reference_min=rmin, reference_max=rmax,
-                    paraphe_at=datetime.now(timezone.utc) if spec["statut"] == "VALIDE" else None,
+                    paraphe_at=datetime.now(UTC) if spec["statut"] == "VALIDE" else None,
                     paraphe_by=medecin.id if spec["statut"] == "VALIDE" else None,
                 )
                 db.add(field)
@@ -277,19 +307,21 @@ def main():
                 ))
         if db.query(AuditLog).count() == 0:
             doc2048 = db.query(Document).filter(Document.code == "DOC-2048").first()
-            db.add_all([
-                AuditLog(user_id=users["secretaire"].id, action="IMPORT",
-                         detail="DOC-2048 • Laboratoire • priorité Urgente • Scan (démo)",
-                         document_id=doc2048.id if doc2048 else None,
-                         patient_id=patients["DOS-8821"].id),
-                AuditLog(user_id=medecin.id, action="CONSULTATION",
-                         detail="Ouverture DOC-2048 (démo)",
-                         document_id=doc2048.id if doc2048 else None,
-                         patient_id=patients["DOS-8821"].id),
-                AuditLog(user_id=users["admin"].id, action="CONNEXION",
-                         detail="Connexion admin (démo)"),
-            ])
+            # Passe par la chaîne de hachage d'audit (entrées scellées).
+            for user_id, action, detail in (
+                (users["secretaire"].id, "IMPORT",
+                 "DOC-2048 • Laboratoire • priorité Urgente • Scan (démo)"),
+                (medecin.id, "CONSULTATION", "Ouverture DOC-2048 (démo)"),
+                (users["admin"].id, "CONNEXION", "Connexion admin (démo)"),
+            ):
+                ajouter_entree(
+                    db, user_id=user_id, action=action, detail=detail,
+                    document_id=doc2048.id if doc2048 else None,
+                    patient_id=patients["DOS-8821"].id if doc2048 else None,
+                    commit=False,
+                )
         db.commit()
+        reconstruire_index(db)  # index FTS5 SQLite à jour
         print("Seed terminé.")
         print("Comptes démo (mot de passe : MedDoc2026! — à changer) :")
         for _, email, role in USERS:

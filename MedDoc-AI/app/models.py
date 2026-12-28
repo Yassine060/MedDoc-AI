@@ -1,10 +1,12 @@
-"""Modèle de données : 5 tables du Livrable 2 + paraphe + audit d'accès.
+"""Modèle de données : tables du Livrable 2 + paraphe + audit scellé.
 
-Users, Patients, Documents, Extracted_Fields, Correction_Logs, Audit_Logs.
-Les colonnes terrain (CIN, couverture, service, priorité…) sont ajoutées
-aux bases existantes par la migration douce de app.database.init_db().
+Users, Patients, Documents, Extracted_Fields, Correction_Logs, Audit_Logs,
+plus Cabinets (identité cabinet/médecin pour le PDF), Generated_Pdfs
+(stockage des PDF générés) et Background_Jobs (file de tâches OCR/PDF).
+Les migrations sont gérées par Alembic (dossier migrations/) ; init_db()
+conserve une migration douce de compatibilité pour les anciennes bases.
 """
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from sqlalchemy import Column, DateTime, Float, ForeignKey, Integer, String, Text
 from sqlalchemy.orm import relationship
@@ -13,7 +15,25 @@ from .database import Base
 
 
 def _now():
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
+
+
+class Cabinet(Base):
+    """Cabinet / médecin : identité imprimée sur les fiches PDF validées."""
+
+    __tablename__ = "cabinets"
+
+    id = Column(Integer, primary_key=True)
+    nom = Column(String(160), nullable=False)
+    adresse = Column(String(255), nullable=False, default="")
+    telephone = Column(String(40), nullable=False, default="")
+    email = Column(String(200), nullable=True)
+    specialite = Column(String(120), nullable=False, default="")
+    actif = Column(Integer, nullable=False, default=1)
+    created_at = Column(DateTime, default=_now)
+    updated_at = Column(DateTime, default=_now, onupdate=_now)
+
+    utilisateurs = relationship("User", back_populates="cabinet")
 
 
 class User(Base):
@@ -30,7 +50,11 @@ class User(Base):
     last_login_at = Column(DateTime, nullable=True)
     token_version = Column(Integer, nullable=False, default=0)
     created_at = Column(DateTime, default=_now)
+    cabinet_id = Column(Integer, ForeignKey("cabinets.id"), nullable=True, index=True)
+    telephone = Column(String(40), nullable=True)
+    specialite = Column(String(120), nullable=True)
 
+    cabinet = relationship("Cabinet", back_populates="utilisateurs")
     documents = relationship("Document", back_populates="uploader", foreign_keys="Document.uploaded_by")
 
 
@@ -93,6 +117,10 @@ class Document(Base):
         "CorrectionLog", back_populates="document", cascade="all, delete-orphan",
         order_by="CorrectionLog.id",
     )
+    pdfs = relationship(
+        "GeneratedPdf", back_populates="document", cascade="all, delete-orphan",
+        order_by="GeneratedPdf.id",
+    )
 
 
 class ExtractedField(Base):
@@ -134,7 +162,7 @@ class CorrectionLog(Base):
 
 
 class AuditLog(Base):
-    """Journal d'accès et d'actions sensibles (traçabilité clinique)."""
+    """Journal d'accès scellé par chaîne de hachage SHA-256 (infalsifiable)."""
 
     __tablename__ = "audit_logs"
 
@@ -148,7 +176,49 @@ class AuditLog(Base):
     detail = Column(String(500), nullable=False, default="")
     adresse_ip = Column(String(80), nullable=True)
     created_at = Column(DateTime, default=_now, index=True)
+    hash_precedent = Column(String(64), nullable=True)
+    hash_courant = Column(String(64), nullable=True, index=True)
 
     user = relationship("User", foreign_keys=[user_id])
     document = relationship("Document", foreign_keys=[document_id])
     patient = relationship("Patient", foreign_keys=[patient_id])
+
+
+class GeneratedPdf(Base):
+    """PDF de fiche clinique généré et conservé (chiffré au repos si clé configurée)."""
+
+    __tablename__ = "generated_pdfs"
+
+    id = Column(Integer, primary_key=True)
+    document_id = Column(Integer, ForeignKey("documents.id"), nullable=False, index=True)
+    fichier_stocke = Column(String(255), nullable=False)
+    sha256 = Column(String(64), nullable=False)
+    taille_octets = Column(Integer, nullable=False, default=0)
+    nb_champs = Column(Integer, nullable=False, default=0)
+    genere_par = Column(Integer, ForeignKey("users.id"), nullable=True)
+    genere_at = Column(DateTime, default=_now)
+
+    document = relationship("Document", back_populates="pdfs")
+    auteur = relationship("User", foreign_keys=[genere_par])
+
+
+class BackgroundJob(Base):
+    """File de tâches persistante : extraction OCR et génération PDF différées."""
+
+    __tablename__ = "background_jobs"
+
+    id = Column(Integer, primary_key=True)
+    type = Column(String(40), nullable=False, index=True)  # EXTRACTION|GENERATION_PDF
+    statut = Column(String(20), nullable=False, default="EN_ATTENTE", index=True)
+    # EN_ATTENTE|EN_COURS|TERMINE|ECHEC
+    payload_json = Column(Text, nullable=False, default="{}")
+    resultat_json = Column(Text, nullable=True)
+    document_id = Column(Integer, ForeignKey("documents.id"), nullable=True, index=True)
+    cree_par = Column(Integer, ForeignKey("users.id"), nullable=True)
+    tentatives = Column(Integer, nullable=False, default=0)
+    max_tentatives = Column(Integer, nullable=False, default=3)
+    derniere_erreur = Column(Text, nullable=True)
+    planifie_at = Column(DateTime, nullable=True, index=True)
+    debut_at = Column(DateTime, nullable=True)
+    fin_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, default=_now)

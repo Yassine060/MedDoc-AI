@@ -1,0 +1,26 @@
+[Unit]
+Description=MedDoc AI (API FastAPI + worker de taches integre)
+After=network.target postgresql.service
+Wants=postgresql.service
+
+[Service]
+Type=simple
+User=meddoc
+Group=meddoc
+WorkingDirectory=/opt/MedDoc-AI
+EnvironmentFile=/etc/meddoc/meddoc.env
+ExecStart=/opt/MedDoc-AI/.venv/bin/uvicorn app.main:app \
+    --host 127.0.0.1 --port 8000 \
+    --proxy-headers --forwarded-allow-ips=127.0.0.1
+Restart=on-failure
+RestartSec=5
+
+# Durcissement systemd
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=true
+ReadWritePaths=/opt/MedDoc-AI/data /var/backups/meddoc
+
+[Install]
+WantedBy=multi-user.target

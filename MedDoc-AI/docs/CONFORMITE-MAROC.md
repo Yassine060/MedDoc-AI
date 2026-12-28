@@ -44,14 +44,25 @@
 - [ ] Mots de passe hachés (bcrypt), politique de mot de passe,
       verrouillage après échecs répétés, sessions JWT expirantes et
       révocables immédiatement (désactivation, changement de mot de passe).
-- [ ] Journal d'accès : connexions, consultations, téléchargements
-      d'originaux, exports, validations, actions admin.
-- [ ] Originaux stockés hors dossier public, servis uniquement après
-      authentification ; empreinte SHA-256 anti-doublon.
-- [ ] HTTPS sur le réseau local, `SECRET_KEY` propre à la clinique,
+- [ ] Journal d'accès scellé par chaîne de hachage SHA-256 (infalsifiable,
+      vérifiable via `python -m scripts.verifier_audit` ou
+      `GET /api/admin/audit-logs/verification`) : connexions, consultations,
+      téléchargements d'originaux/PDF, exports, validations, actions admin.
+      Conserver la tête de chaîne hors serveur.
+- [ ] Originaux et PDF générés stockés hors dossier public, servis
+      uniquement après authentification ; empreinte SHA-256 anti-doublon ;
+      **chiffrés au repos** (`MEDDOC_ENCRYPTION_KEY`) et disque chiffré
+      (BitLocker/LUKS).
+- [ ] HTTPS sur le réseau local (`deploy/Caddyfile` ou nginx +
+      `MEDDOC_FORCE_HTTPS=true`), `SECRET_KEY` propre à la clinique,
       serveur non exposé directement sur Internet.
-- [ ] Sauvegardes planifiées, chiffrées ou à accès restreint, restauration
-      testée.
+- [ ] Sauvegardes planifiées (Planificateur Windows / systemd timer /
+      `MEDDOC_BACKUP_AUTO`), **chiffrées** (`--chiffrer`), avec rotation
+      (`--garder`), copie hors site et restauration testée ; clé de
+      chiffrement conservée hors serveur.
+- [ ] Identité du cabinet et du médecin (téléphone, spécialité) renseignée
+      dans l'application pour les fiches PDF ; file de tâches OCR/PDF
+      persistante (reprise après redémarrage) et suivi `GET /api/jobs`.
 
 ### Hébergement et sous-traitance
 - [ ] Hébergement par défaut **sur le serveur local de la clinique** :

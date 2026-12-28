@@ -1,21 +1,12 @@
 """Tests API MedDoc AI : auth, RBAC, patients, upload/extraction/recherche,
 validation avec paraphes + journal, refus de revalidation et de suppression
 d'un document validé. Base et uploads temporaires, seed de démonstration."""
-import os
 import sys
-import tempfile
 import uuid
 from pathlib import Path
 
-TMP = tempfile.mkdtemp(prefix="meddoc-test-")
-os.environ["MEDDOC_DATA_DIR"] = TMP
-os.environ["MEDDOC_UPLOAD_DIR"] = str(Path(TMP) / "uploads")
-os.environ["DATABASE_URL"] = f"sqlite:///{Path(TMP) / 'test.db'}"
-os.environ["SECRET_KEY"] = "test-secret"
-
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-import pytest  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
 from app.main import app  # noqa: E402
@@ -100,7 +91,7 @@ def _upload_txt():
         "Bilan biologique\nPatient : Sara Testeur\nDate : 12/12/2026\n"
         "Glycémie à jeun : 1,45 g/L\nHémoglobine : 12,1 g/dL\n"
         f"Référence prélèvement : {uuid.uuid4()}\n"
-    ).encode("utf-8")
+    ).encode()
     res = client.post(
         "/api/documents/upload",
         files={"file": ("bilan-test.txt", contenu, "text/plain")},

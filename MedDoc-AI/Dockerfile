@@ -6,10 +6,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 COPY requirements.txt requirements-postgres.txt ./
 RUN pip install -r requirements.txt -r requirements-postgres.txt
+COPY alembic.ini ./
+COPY migrations ./migrations
 COPY app ./app
 COPY scripts ./scripts
-RUN mkdir -p /app/data/uploads
+RUN mkdir -p /app/data/uploads /app/data/pdfs
 EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=5s --retries=3 \
     CMD curl -fsS http://127.0.0.1:8000/api/health || exit 1
-CMD ["sh", "-c", "python -m scripts.seed && uvicorn app.main:app --host 0.0.0.0 --port 8000"]
+CMD ["sh", "-c", "python -m alembic upgrade head && python -m scripts.seed && uvicorn app.main:app --host 0.0.0.0 --port 8000"]

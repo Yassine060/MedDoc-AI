@@ -21,12 +21,15 @@ data/*.sqlite3
 *.sqlite
 *.sqlite3
 data/uploads/*
-!data/.gitkeep
+data/pdfs/*
 data/backups/
+!data/.gitkeep
 sauvegardes/
 meddoc-sauvegarde-*.zip
+meddoc-sauvegarde-*.zip.enc
 exports/
 *.zip
+*.zip.enc
 
 # Système / éditeurs
 .DS_Store

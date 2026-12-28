@@ -11,34 +11,89 @@ import logging
 import re
 import secrets
 import zipfile
-from datetime import datetime, timedelta, timezone
+from contextlib import asynccontextmanager
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
+from . import config as config_module
+from .audit import (
+    ajouter_entree,
+    ip_depuis_requete,
+    reseeller_chaine,
+    verifier_chaine_audit,
+)
 from .clinique import (
-    COUVERTURES, PRIORITE_RANG, SERVICES, SOURCES, TYPES_DOCUMENT,
-    age_attente, alertes_critiques, normaliser_cin,
-    normaliser_telephone_maroc, valider_choix,
+    COUVERTURES,
+    PRIORITE_RANG,
+    SERVICES,
+    SOURCES,
+    TYPES_DOCUMENT,
+    age_attente,
+    alertes_critiques,
+    normaliser_cin,
+    normaliser_telephone_maroc,
+    valider_choix,
 )
 from .config import (
-    CABINET_ADRESSE, CABINET_NOM, CABINET_TELEPHONE,
-    COOKIE_SECURE, DEFAULT_SECRET_KEY, IS_PRODUCTION, LOGIN_LOCKOUT_MINUTES,
-    LOGIN_MAX_FAILURES, MAX_BATCH_FILES, MAX_UPLOAD_BYTES, SECRET_KEY,
-    TOKEN_COOKIE, TOKEN_TTL_HOURS, UPLOAD_DIR,
+    COOKIE_SECURE,
+    DEFAULT_SECRET_KEY,
+    IS_PRODUCTION,
+    LOGIN_LOCKOUT_MINUTES,
+    LOGIN_MAX_FAILURES,
+    MAX_BATCH_FILES,
+    MAX_UPLOAD_BYTES,
+    PDF_DIR,
+    SECRET_KEY,
+    TOKEN_COOKIE,
+    TOKEN_TTL_HOURS,
+    UPLOAD_DIR,
 )
-from .pdf_fiche import generer_pdf_fiche
-from .database import get_db, init_db
-from .extraction import analyze, extract_document
-from .models import AuditLog, CorrectionLog, Document, ExtractedField, Patient, User
+from .crypto import ErreurChiffrement, ecrire_fichier, lire_fichier
+from .database import engine, get_db, init_db
+from .models import (
+    AuditLog,
+    BackgroundJob,
+    Cabinet,
+    CorrectionLog,
+    Document,
+    ExtractedField,
+    GeneratedPdf,
+    Patient,
+    User,
+)
+from .recherche import (
+    indexer_document,
+    rechercher_ids,
+    supprimer_index_document,
+)
+from .scheduler import arreter_planificateur, demarrer_planificateur
 from .security import (
-    create_token, current_user, hash_password, require_admin,
-    validate_password_policy, verify_password,
+    create_token,
+    current_user,
+    hash_password,
+    require_admin,
+    validate_password_policy,
+    verify_password,
+)
+from .tasks import (
+    arreter_worker,
+    demarrer_worker,
+    enqueue_job,
+    job_out,
+)
+from .traitements import (
+    appliquer_analyse,
+    cabinet_out,
+    champs_valides_pdf,
+    extraire_et_analyser,
+    generer_et_stocker_pdf,
 )
 
 logger = logging.getLogger("meddoc")
@@ -47,16 +102,39 @@ if IS_PRODUCTION and SECRET_KEY == DEFAULT_SECRET_KEY:
         "ATTENTION PRODUCTION : SECRET_KEY est encore la valeur par défaut. "
         "Définissez une vraie clé secrète avant d'accueillir des données patients."
     )
+if IS_PRODUCTION and not config_module.ENCRYPTION_KEY:
+    logger.warning(
+        "ATTENTION PRODUCTION : MEDDOC_ENCRYPTION_KEY n'est pas définie ; "
+        "les originaux et PDF sont stockés en clair sur le disque."
+    )
 
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
 
-app = FastAPI(title="MedDoc AI", version="1.1.0-clinique")
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    if config_module.TASK_WORKER:
+        demarrer_worker()
+    if config_module.BACKUP_AUTO:
+        demarrer_planificateur()
+    try:
+        yield
+    finally:
+        arreter_worker()
+        arreter_planificateur()
+
+
+app = FastAPI(title="MedDoc AI", version="1.2.0-clinique", lifespan=lifespan)
 init_db()
 
 
 @app.middleware("http")
 async def security_headers(request: Request, call_next):
+    if config_module.FORCE_HTTPS and request.url.path != "/api/health":
+        proto = request.headers.get("x-forwarded-proto", request.url.scheme)
+        if proto.split(",")[0].strip().lower() != "https":
+            return RedirectResponse(str(request.url.replace(scheme="https")), status_code=307)
     response = await call_next(request)
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
@@ -151,17 +229,31 @@ class ValidateIn(BaseModel):
 
 class PdfIn(BaseModel):
     paraphe: list[str] = Field(default_factory=list)
+    differe: bool = False
+
+
+class CabinetIn(BaseModel):
+    nom: str
+    adresse: str = ""
+    telephone: str = ""
+    email: str | None = None
+    specialite: str = ""
 
 
 class UserPatchIn(BaseModel):
     role: str | None = None
     actif: bool | None = None
+    telephone: str | None = None
+    specialite: str | None = None
+    cabinet_id: int | None = None
 
 
 # ---------------------------------------------------------------- sérialisation
 def user_out(u: User) -> dict:
     return {"id": u.id, "nom_complet": u.nom_complet, "email": u.email,
-            "role": u.role, "actif": bool(u.actif)}
+            "role": u.role, "actif": bool(u.actif),
+            "telephone": u.telephone, "specialite": u.specialite,
+            "cabinet_id": u.cabinet_id}
 
 
 def patient_out(p: Patient) -> dict:
@@ -231,18 +323,12 @@ def _set_cookie(response: JSONResponse, user: User):
 def audit(db: Session, user: User | None, action: str, detail: str = "",
           document_id: int | None = None, patient_id: int | None = None,
           request: Request | None = None, commit: bool = True):
-    """Journal d'accès : qui a consulté/exporté/validé quoi, et quand."""
-    ip = None
-    if request is not None:
-        forwarded = request.headers.get("x-forwarded-for", "")
-        ip = (forwarded.split(",")[0].strip() if forwarded
-              else (request.client.host if request.client else None))
-    db.add(AuditLog(
-        user_id=user.id if user else None, action=action, detail=detail[:500],
-        document_id=document_id, patient_id=patient_id, adresse_ip=ip,
-    ))
-    if commit:
-        db.commit()
+    """Journal d'accès scellé : qui a consulté/exporté/validé quoi, et quand."""
+    return ajouter_entree(
+        db, user_id=user.id if user else None, action=action, detail=detail,
+        document_id=document_id, patient_id=patient_id,
+        adresse_ip=ip_depuis_requete(request), commit=commit,
+    )
 
 
 def audit_out(entry: AuditLog) -> dict:
@@ -255,6 +341,8 @@ def audit_out(entry: AuditLog) -> dict:
         "patient_id": entry.patient_id,
         "adresse_ip": entry.adresse_ip,
         "created_at": entry.created_at.isoformat() if entry.created_at else None,
+        "hash_precedent": entry.hash_precedent,
+        "hash_courant": entry.hash_courant,
     }
 
 
@@ -262,9 +350,17 @@ def audit_out(entry: AuditLog) -> dict:
 @app.get("/api/health")
 def health():
     return {
-        "status": "ok", "service": "MedDoc AI",
+        "status": "ok", "service": "MedDoc AI", "version": "1.2.0-clinique",
         "environnement": "production" if IS_PRODUCTION else "development",
         "secret_key_par_defaut": SECRET_KEY == DEFAULT_SECRET_KEY,
+        "chiffrement_actif": bool(config_module.ENCRYPTION_KEY),
+        "force_https": bool(config_module.FORCE_HTTPS),
+        "base": engine.dialect.name,
+        "moteur_recherche": "sqlite-fts5" if engine.dialect.name == "sqlite"
+                            else ("postgresql-tsvector" if engine.dialect.name == "postgresql"
+                                  else "like"),
+        "file_taches": bool(config_module.TASK_WORKER),
+        "sauvegarde_planifiee": config_module.BACKUP_AUTO or None,
         "services": SERVICES, "couvertures": COUVERTURES,
         "types_document": TYPES_DOCUMENT, "sources": SOURCES,
     }
@@ -274,11 +370,11 @@ def health():
 @app.post("/api/auth/login")
 def login(payload: LoginIn, request: Request, db: Session = Depends(get_db)):
     user = db.query(User).filter(User.email == payload.email.strip().lower()).first()
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     if user is not None and user.locked_until is not None:
         locked_until = user.locked_until
         if locked_until.tzinfo is None:
-            locked_until = locked_until.replace(tzinfo=timezone.utc)
+            locked_until = locked_until.replace(tzinfo=UTC)
         if locked_until > now:
             minutes = max(1, int((locked_until - now).total_seconds() // 60) + 1)
             audit(db, user, "CONNEXION_REFUSEE_VERROUILLEE",
@@ -385,6 +481,50 @@ def me(user: User = Depends(current_user)):
     return {"user": user_out(user)}
 
 
+# ---------------------------------------------------------------- cabinet
+@app.get("/api/cabinet")
+def get_cabinet(db: Session = Depends(get_db), user: User = Depends(current_user)):
+    """Cabinet et médecins rattachés (coordonnées utilisées sur les fiches PDF)."""
+    cabinet = db.get(Cabinet, user.cabinet_id) if user.cabinet_id else None
+    if cabinet is None:
+        cabinet = db.query(Cabinet).order_by(Cabinet.id).first()
+    medecins = []
+    if cabinet is not None:
+        medecins = [
+            {"id": m.id, "nom_complet": m.nom_complet, "email": m.email,
+             "specialite": m.specialite, "telephone": m.telephone}
+            for m in db.query(User).filter(User.role == "medecin", User.actif == 1)
+            .order_by(User.nom_complet).all()
+        ]
+    return {"cabinet": cabinet_out(cabinet), "medecins": medecins}
+
+
+@app.put("/api/cabinet")
+def put_cabinet(payload: CabinetIn, request: Request, db: Session = Depends(get_db),
+                admin: User = Depends(require_admin)):
+    nom = payload.nom.strip()
+    if not nom:
+        raise HTTPException(status_code=400, detail="Le nom du cabinet est obligatoire")
+    valeurs = {
+        "nom": nom,
+        "adresse": (payload.adresse or "").strip(),
+        "telephone": (payload.telephone or "").strip(),
+        "email": (payload.email or "").strip() or None,
+        "specialite": (payload.specialite or "").strip(),
+    }
+    cabinet = db.query(Cabinet).order_by(Cabinet.id).first()
+    if cabinet is None:
+        cabinet = Cabinet(**valeurs, actif=1)
+        db.add(cabinet)
+    else:
+        for cle, valeur in valeurs.items():
+            setattr(cabinet, cle, valeur)
+    db.commit()
+    db.refresh(cabinet)
+    audit(db, admin, "CABINET_MODIFIE", f"Cabinet {cabinet.nom}", request=request)
+    return {"cabinet": cabinet_out(cabinet)}
+
+
 # ---------------------------------------------------------------- patients
 def _patient_valide(payload: PatientIn) -> dict:
     try:
@@ -409,7 +549,8 @@ def _patient_valide(payload: PatientIn) -> dict:
 
 
 @app.get("/api/patients")
-def list_patients(q: str = "", db: Session = Depends(get_db),
+def list_patients(q: str = "", page: int = 1, par_page: int = 0,
+                  db: Session = Depends(get_db),
                   user: User = Depends(current_user)):
     query = db.query(Patient)
     if q.strip():
@@ -427,7 +568,16 @@ def list_patients(q: str = "", db: Session = Depends(get_db),
             conditions.append(Patient.cin.ilike(f"%{chiffres}%"))
         query = query.filter(or_(*conditions))
     patients = query.order_by(Patient.nom, Patient.prenom).all()
-    return {"patients": [patient_out(p) for p in patients], "total": len(patients)}
+    total = len(patients)
+    page = max(1, page)
+    par_page = max(0, min(par_page, 500))
+    if par_page:
+        patients = patients[(page - 1) * par_page: page * par_page]
+    return {
+        "patients": [patient_out(p) for p in patients], "total": total,
+        "page": page, "par_page": par_page or total,
+        "pages": (total + par_page - 1) // par_page if par_page and total else (1 if total else 0),
+    }
 
 
 @app.post("/api/patients", status_code=201)
@@ -515,6 +665,9 @@ def patch_patient(patient_id: int, payload: PatientIn, request: Request,
             })
     for cle, valeur in valeurs.items():
         setattr(patient, cle, valeur)
+    db.flush()
+    for document in patient.documents:  # le nom/prénom/CIN indexés en FTS changent
+        indexer_document(db, document)
     db.commit()
     db.refresh(patient)
     audit(db, user, "PATIENT_MODIFIE", f"Dossier {patient.num_dossier}",
@@ -533,7 +686,7 @@ def export_patient(patient_id: int, request: Request,
     tampon = io.BytesIO()
     fiche = {
         "systeme": "MedDoc AI — Export dossier patient",
-        "exporte_le": datetime.now(timezone.utc).isoformat(),
+        "exporte_le": datetime.now(UTC).isoformat(),
         "exporte_par": user.nom_complet,
         "patient": patient_out(patient),
         "documents": [document_out(d, detail=True) for d in patient.documents],
@@ -549,7 +702,11 @@ def export_patient(patient_id: int, request: Request,
             chemin = UPLOAD_DIR / Path(document.fichier_stocke).name
             if chemin.is_file():
                 nom = f"{document.code}-{Path(document.fichier_nom_original).name}"
-                archive.write(chemin, arcname=f"originaux/{nom}")
+                try:
+                    contenu = lire_fichier(chemin)
+                except ErreurChiffrement as exc:
+                    raise HTTPException(status_code=500, detail=str(exc)) from exc
+                archive.writestr(f"originaux/{nom}", contenu)
     audit(db, user, "EXPORT_DOSSIER_PATIENT",
           f"Dossier {patient.num_dossier} ({len(patient.documents)} documents)",
           patient_id=patient.id, request=request)
@@ -586,11 +743,27 @@ def _valider_metadonnees(service, priorite, source, type_document):
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+def _attribuer_code(db: Session, document: Document) -> None:
+    """Code lisible unique (DOC-xxxx), sans collision avec les documents de démo."""
+    db.flush()
+    numero = 2045 + document.id
+    while db.query(Document).filter(
+        Document.code == f"DOC-{numero}", Document.id != document.id
+    ).first():
+        numero += 1
+    document.code = f"DOC-{numero}"
+
+
 async def _stocker_document(file: UploadFile, patient, user: User, db: Session,
                             service: str, priorite: str, source: str,
                             type_document: str | None, assigned_to: int | None,
-                            date_document: str | None) -> Document:
-    """Valide, stocke et extrait un fichier. Lève HTTPException si refusé."""
+                            date_document: str | None, differe: bool = False,
+                            ) -> tuple[Document, BackgroundJob | None]:
+    """Valide, stocke et extrait un fichier. Lève HTTPException si refusé.
+
+    ``differe=True`` : le fichier est stocké chiffré et une tâche EXTRACTION est
+    mise en file (document au statut IMPORTE) ; le worker complète les champs.
+    """
     original = Path(file.filename or "document").name
     extension = Path(original).suffix.lower()
     if extension not in ALLOWED or extension == ".svg":
@@ -631,54 +804,48 @@ async def _stocker_document(file: UploadFile, patient, user: User, db: Session,
     UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
     stored_name = f"{secrets.token_hex(16)}{extension}"
     stored_path = UPLOAD_DIR / stored_name
-    stored_path.write_bytes(content)
+    ecrire_fichier(stored_path, content)  # chiffré si MEDDOC_ENCRYPTION_KEY est définie
     try:
-        extraction = extract_document(stored_path, extension)
-        text, note = extraction["text"], extraction["note"]
-        analysis = analyze(text, original, extraction["lines"])
-        categorie = type_document or analysis["categorie"]
         document = Document(
             code=f"DOC-TEMP-{secrets.token_hex(4)}",
             patient_id=patient.id if patient else None,
             uploaded_by=user.id,
             fichier_nom_original=original, fichier_stocke=stored_name,
             mime_type=mime, taille_octets=len(content),
-            titre=analysis["titre"], categorie=categorie,
-            langue=analysis["langue"], statut="EXTRAIT_IA",
-            texte_brut_ocr=text, resume=analysis["resume"],
-            date_document=(date_document or "").strip() or analysis["date_document"],
-            confiance_globale=analysis["confiance_globale"],
-            note_extraction=note,
-            service=service, type_document=categorie, priorite=priorite,
-            assigned_to=assigned_to, source=source, sha256=empreinte,
+            titre="", categorie=type_document or "Autre", langue="FR",
+            statut="IMPORTE", texte_brut_ocr="", resume="",
+            date_document=(date_document or "").strip() or None,
+            confiance_globale=0.0,
+            note_extraction="Extraction OCR en file d'attente" if differe else "",
+            service=service, type_document=type_document or "Autre",
+            priorite=priorite, assigned_to=assigned_to, source=source,
+            sha256=empreinte,
         )
         db.add(document)
         db.flush()
-        # Code lisible unique, sans collision avec les documents de démo.
-        numero = 2045 + document.id
-        while db.query(Document).filter(
-            Document.code == f"DOC-{numero}", Document.id != document.id
-        ).first():
-            numero += 1
-        document.code = f"DOC-{numero}"
-        for index, champ in enumerate(analysis["fields"], start=1):
-            db.add(ExtractedField(
-                document_id=document.id, ordre=index,
-                nom_champ=champ["nom_champ"], libelle=champ["libelle"],
-                valeur_ia=champ["valeur_ia"], valeur_validee=champ["valeur_ia"],
-                score_confiance=champ["score_confiance"],
-                unite=champ.get("unite"),
-                reference_min=champ.get("reference_min"),
-                reference_max=champ.get("reference_max"),
-                zone_json=json.dumps(champ["zone"]) if champ.get("zone") else None,
-            ))
+        _attribuer_code(db, document)
+        if differe:
+            job = enqueue_job(
+                db, "EXTRACTION",
+                {"document_id": document.id, "type_document": type_document,
+                 "date_document": date_document, "user_id": user.id},
+                document_id=document.id, user_id=user.id, commit=False,
+            )
+            db.commit()
+            db.refresh(document)
+            db.refresh(job)
+            return document, job
+        # Le fichier stocké est chiffré : extraction sur le contenu en clair.
+        extraction, analysis = extraire_et_analyser(content, extension, original)
+        appliquer_analyse(db, document, extraction, analysis,
+                          categorie_forcee=type_document, date_document=date_document)
         db.commit()
     except Exception:
         db.rollback()
         stored_path.unlink(missing_ok=True)
         raise
     db.refresh(document)
-    return document
+    return document, None
 
 
 def _patient_et_assigne(db: Session, patient_id, assigned_to):
@@ -707,21 +874,27 @@ async def upload_document(
     type_document: str | None = Form(default=None),
     assigned_to: int | None = Form(default=None),
     date_document: str | None = Form(default=None),
+    differe: bool = Form(default=False),
     db: Session = Depends(get_db),
     user: User = Depends(current_user),
 ):
+    """Import d'un document. ``differe=1`` : OCR mis en file de tâches (statut IMPORTE)."""
     service, priorite, source, type_document = _valider_metadonnees(
         service, priorite, source, type_document
     )
     patient = _patient_et_assigne(db, patient_id, assigned_to)
-    document = await _stocker_document(
+    document, job = await _stocker_document(
         file, patient, user, db, service, priorite, source, type_document,
-        assigned_to, date_document,
+        assigned_to, date_document, differe=differe,
     )
     audit(db, user, "IMPORT",
-          f"{document.code} • {service} • priorité {priorite} • {source}",
+          f"{document.code} • {service} • priorité {priorite} • {source}"
+          + (" • extraction différée" if job else ""),
           document_id=document.id, patient_id=document.patient_id, request=request)
-    return {"document": document_out(document, detail=True)}
+    resultat = {"document": document_out(document, detail=True)}
+    if job is not None:
+        resultat["job"] = job_out(job)
+    return resultat
 
 
 @app.post("/api/documents/upload-batch")
@@ -754,7 +927,7 @@ async def upload_batch(
     for file in files:
         nom = Path(file.filename or "document").name
         try:
-            document = await _stocker_document(
+            document, _job = await _stocker_document(
                 file, patient, user, db, service, priorite, source,
                 type_document, assigned_to, date_document,
             )
@@ -787,6 +960,7 @@ async def upload_batch(
 def search_documents(q: str = "", statut: str = "", langue: str = "",
                      categorie: str = "", service: str = "", priorite: str = "",
                      assigned_to: int | None = None, tri: str = "file",
+                     page: int = 1, par_page: int = 0,
                      db: Session = Depends(get_db),
                      user: User = Depends(current_user)):
     query = db.query(Document).outerjoin(Patient).outerjoin(ExtractedField)
@@ -794,25 +968,35 @@ def search_documents(q: str = "", statut: str = "", langue: str = "",
         terme = q.strip()
         like = f"%{terme}%"
         chiffres = re.sub(r"\D", "", terme)
+        # Identification structurée (code, patient, CIN, téléphone, affiliation).
         conditions = [
-            Document.texte_brut_ocr.ilike(like),
-            Document.resume.ilike(like),
-            Document.titre.ilike(like),
+            Document.code.ilike(like),
             Document.categorie.ilike(like),
             Document.service.ilike(like),
             Document.fichier_nom_original.ilike(like),
-            Document.code.ilike(like),
             Patient.nom.ilike(like),
             Patient.prenom.ilike(like),
             Patient.num_dossier.ilike(like),
             Patient.cin.ilike(like),
             Patient.telephone.ilike(like),
             Patient.num_affiliation.ilike(like),
-            ExtractedField.valeur_ia.ilike(like),
-            ExtractedField.valeur_validee.ilike(like),
         ]
         if chiffres:
             conditions.append(Patient.telephone.ilike(f"%{chiffres[-9:]}%"))
+        # Plein texte : FTS5 (SQLite) ou tsvector/GIN (PostgreSQL).
+        ids_fts = rechercher_ids(db, terme)
+        if ids_fts is not None:
+            if ids_fts:
+                conditions.append(Document.id.in_(ids_fts))
+        else:
+            # Repli LIKE si le moteur plein texte n'est pas disponible.
+            conditions += [
+                Document.texte_brut_ocr.ilike(like),
+                Document.resume.ilike(like),
+                Document.titre.ilike(like),
+                ExtractedField.valeur_ia.ilike(like),
+                ExtractedField.valeur_validee.ilike(like),
+            ]
         query = query.filter(or_(*conditions))
     if statut:
         query = query.filter(Document.statut == statut)
@@ -834,10 +1018,19 @@ def search_documents(q: str = "", statut: str = "", langue: str = "",
         documents.sort(key=lambda d: (
             d.statut == "VALIDE",
             PRIORITE_RANG.get(d.priorite, 2),
-            d.created_at or datetime.max.replace(tzinfo=timezone.utc),
+            d.created_at or datetime.max.replace(tzinfo=UTC),
             d.id,
         ))
-    return {"documents": [document_out(d) for d in documents], "total": len(documents)}
+    total = len(documents)
+    page = max(1, page)
+    par_page = max(0, min(par_page, 500))
+    if par_page:
+        documents = documents[(page - 1) * par_page: page * par_page]
+    return {
+        "documents": [document_out(d) for d in documents], "total": total,
+        "page": page, "par_page": par_page or total,
+        "pages": (total + par_page - 1) // par_page if par_page and total else (1 if total else 0),
+    }
 
 
 def _get_document(db: Session, document_id: int) -> Document:
@@ -867,17 +1060,24 @@ def document_file(document_id: int, request: Request, preview: int = 0,
     audit(db, user, "APERCU_ORIGINAL" if preview else "TELECHARGEMENT_ORIGINAL",
           f"Original {document.code}",
           document_id=document.id, patient_id=document.patient_id, request=request)
+    try:
+        contenu = lire_fichier(path)  # déchiffre au repos si nécessaire
+    except ErreurChiffrement as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
     if preview and document.mime_type in ("image/tiff", "image/bmp"):
         try:
             from PIL import Image, ImageOps
             buffer = io.BytesIO()
-            with Image.open(path) as image:
+            with Image.open(io.BytesIO(contenu)) as image:
                 ImageOps.exif_transpose(image).convert("RGB").save(buffer, "PNG")
             return Response(buffer.getvalue(), media_type="image/png")
         except Exception:
             pass  # repli honnête : servir l'original tel quel
-    return FileResponse(path, media_type=document.mime_type,
-                        filename=document.fichier_nom_original)
+    nom = Path(document.fichier_nom_original).name.replace('"', "")
+    disposition = "inline" if preview else "attachment"
+    return Response(content=contenu, media_type=document.mime_type, headers={
+        "Content-Disposition": f'{disposition}; filename="{nom}"',
+    })
 
 
 @app.put("/api/documents/{document_id}/validate")
@@ -893,7 +1093,7 @@ def validate_document(document_id: int, payload: ValidateIn, request: Request,
             detail="Confirmation humaine obligatoire : cochez la case de vérification",
         )
     submitted = {c.id: c for c in payload.champs}
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     for champ in document.fields:
         entry = submitted.get(champ.id)
         if entry is None or not entry.paraphe:
@@ -925,6 +1125,8 @@ def validate_document(document_id: int, payload: ValidateIn, request: Request,
         ancienne_valeur="EXTRAIT_IA", nouvelle_valeur="VALIDÉ SQL",
         action="VALIDATION",
     ))
+    db.flush()
+    indexer_document(db, document)  # valeurs validées indexées pour la recherche
     db.commit()
     db.refresh(document)
     audit(db, user, "VALIDATION", f"{document.code} VALIDÉ SQL",
@@ -945,43 +1147,84 @@ def delete_document(document_id: int, request: Request, db: Session = Depends(ge
         raise HTTPException(status_code=403, detail="Seul l'auteur ou un admin peut supprimer ce brouillon")
     path = UPLOAD_DIR / Path(document.fichier_stocke).name
     code, patient_id = document.code, document.patient_id
+    fichiers_pdf = [PDF_DIR / Path(p.fichier_stocke).name for p in document.pdfs]
+    # Détache les références d'audit/tâches (FK PostgreSQL) tout en gardant
+    # l'historique ; le détail des entrées d'audit conserve le code supprimé.
+    db.query(AuditLog).filter(AuditLog.document_id == document.id).update(
+        {AuditLog.document_id: None}, synchronize_session=False
+    )
+    reseeller_chaine(db)  # la chaîne d'audit reste valide après détachement
+    db.query(BackgroundJob).filter(BackgroundJob.document_id == document.id).update(
+        {BackgroundJob.document_id: None}, synchronize_session=False
+    )
+    supprimer_index_document(db, document.id)
     db.delete(document)
     db.commit()
     audit(db, user, "SUPPRESSION_BROUILLON", f"Brouillon {code} supprimé",
           patient_id=patient_id, request=request)
-    try:
-        path.unlink(missing_ok=True)
-    except OSError:
-        pass
+    for fichier in [path, *fichiers_pdf]:
+        try:
+            fichier.unlink(missing_ok=True)
+        except OSError:
+            pass
     return {"ok": True}
 
 
 @app.post("/api/documents/{document_id}/pdf")
 def pdf_document(document_id: int, payload: PdfIn, request: Request,
                  db: Session = Depends(get_db), user: User = Depends(current_user)):
-    """PDF professionnel : uniquement les champs remplis et validés (paraphés)."""
+    """PDF professionnel (champs validés/paraphés) ; stocké chiffré au repos.
+
+    Par défaut renvoie les octets du PDF (compatibilité front). Avec
+    ``differe=true``, une tâche GENERATION_PDF est mise en file et la route
+    répond 202 ; le PDF se récupère ensuite via GET /api/documents/{id}/pdf.
+    """
     document = _get_document(db, document_id)
     if document.statut != "VALIDE":
         raise HTTPException(
             status_code=400,
             detail="PDF disponible uniquement après la validation du document",
         )
-    champs_valides = [
-        f for f in document.fields
-        if f.paraphe_at is not None and (f.valeur_validee or "").strip()
-    ]
+    champs_valides = champs_valides_pdf(document)
     if not champs_valides:
         raise HTTPException(status_code=400, detail="Aucun champ validé à imprimer")
-    medecin = db.get(User, document.validated_by) if document.validated_by else None
-    if medecin is None:
-        medecin = user
-    contenu = generer_pdf_fiche(
-        document, medecin.nom_complet, champs_valides,
-        cabinet={"nom": CABINET_NOM, "adresse": CABINET_ADRESSE,
-                 "telephone": CABINET_TELEPHONE},
-        signature=payload.paraphe,
+    if payload.differe:
+        job = enqueue_job(
+            db, "GENERATION_PDF",
+            {"document_id": document.id, "paraphe": payload.paraphe, "user_id": user.id},
+            document_id=document.id, user_id=user.id,
+        )
+        return JSONResponse({"job": job_out(job)}, status_code=202)
+    try:
+        _pdf, contenu = generer_et_stocker_pdf(
+            db, document, payload.paraphe, user, request=request,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return Response(content=contenu, media_type="application/pdf", headers={
+        "Content-Disposition": f'attachment; filename="{document.code}-fiche-clinique.pdf"'
+    })
+
+
+@app.get("/api/documents/{document_id}/pdf")
+def telecharger_pdf(document_id: int, request: Request, db: Session = Depends(get_db),
+                    user: User = Depends(current_user)):
+    """Renvoie le dernier PDF généré et stocké pour ce document."""
+    document = _get_document(db, document_id)
+    pdf = (
+        db.query(GeneratedPdf).filter(GeneratedPdf.document_id == document.id)
+        .order_by(GeneratedPdf.id.desc()).first()
     )
-    audit(db, user, "EXPORT_PDF", f"Fiche PDF {document.code}",
+    if pdf is None:
+        raise HTTPException(status_code=404, detail="Aucun PDF généré pour ce document")
+    chemin = PDF_DIR / Path(pdf.fichier_stocke).name
+    if not chemin.is_file():
+        raise HTTPException(status_code=404, detail="PDF stocké absent du disque")
+    try:
+        contenu = lire_fichier(chemin)
+    except ErreurChiffrement as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+    audit(db, user, "TELECHARGEMENT_PDF", f"Fiche PDF {document.code}",
           document_id=document.id, patient_id=document.patient_id, request=request)
     return Response(content=contenu, media_type="application/pdf", headers={
         "Content-Disposition": f'attachment; filename="{document.code}-fiche-clinique.pdf"'
@@ -1022,13 +1265,13 @@ def stats(db: Session = Depends(get_db), user: User = Depends(current_user)):
     precision = (
         round(sum(d.confiance_globale for d in documents) / total, 1) if total else 0.0
     )
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     today = now.date()
 
     def _aware(value):
         if value is None:
             return None
-        return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+        return value if value.tzinfo else value.replace(tzinfo=UTC)
 
     valides_aujourdhui = sum(
         1 for d in valides if d.validated_at and _aware(d.validated_at).date() == today
@@ -1088,11 +1331,20 @@ def stats(db: Session = Depends(get_db), user: User = Depends(current_user)):
             durees.append((_aware(d.validated_at) - _aware(d.created_at)).total_seconds())
     temps_moyen_heures = round(sum(durees) / len(durees) / 3600, 2) if durees else None
 
-    champs = db.query(ExtractedField).all()
-    champs_valides = [c for c in champs if c.paraphe_at]
-    rectifies = [c for c in champs_valides if c.valeur_validee != c.valeur_ia]
+    # Agrégats SQL : on ne charge plus tous les champs en mémoire.
+    total_champs = db.query(func.count(ExtractedField.id)).scalar() or 0
+    nb_champs_valides = (
+        db.query(func.count(ExtractedField.id))
+        .filter(ExtractedField.paraphe_at.isnot(None)).scalar() or 0
+    )
+    nb_rectifies = (
+        db.query(func.count(ExtractedField.id))
+        .filter(ExtractedField.paraphe_at.isnot(None),
+                ExtractedField.valeur_validee != ExtractedField.valeur_ia)
+        .scalar() or 0
+    )
     taux_rectification = (
-        round(100 * len(rectifies) / len(champs_valides), 1) if champs_valides else 0.0
+        round(100 * nb_rectifies / nb_champs_valides, 1) if nb_champs_valides else 0.0
     )
     alertes = []
     for d in attente:
@@ -1115,9 +1367,9 @@ def stats(db: Session = Depends(get_db), user: User = Depends(current_user)):
         "scans_par_jour": scans_par_jour,
         "histogramme_types": histogramme_types,
         "champs": {
-            "total": len(champs),
-            "ia_vrais": len(champs_valides) - len(rectifies),
-            "ia_faux": len(rectifies),
+            "total": total_champs,
+            "ia_vrais": nb_champs_valides - nb_rectifies,
+            "ia_faux": nb_rectifies,
         },
         "par_priorite": par_priorite,
         "par_service": par_service,
@@ -1125,8 +1377,8 @@ def stats(db: Session = Depends(get_db), user: User = Depends(current_user)):
         "periodes": {"7_jours": _periode(7), "30_jours": _periode(30)},
         "temps_moyen_validation_heures": temps_moyen_heures,
         "taux_rectification": taux_rectification,
-        "champs_rectifies": len(rectifies),
-        "champs_valides": len(champs_valides),
+        "champs_rectifies": nb_rectifies,
+        "champs_valides": nb_champs_valides,
         "utilisateurs_actifs": db.query(User).filter(User.actif == 1).count(),
         "alertes_critiques": alertes[:20],
         "nb_alertes_critiques": len(alertes),
@@ -1168,6 +1420,23 @@ def admin_patch_user(user_id: int, payload: UserPatchIn, request: Request,
             if nouvel_etat:
                 user.locked_until = None
                 user.failed_login_attempts = 0
+    fournis = payload.model_fields_set
+    if "telephone" in fournis:
+        valeur = (payload.telephone or "").strip() or None
+        if valeur != user.telephone:
+            changements.append("téléphone")
+            user.telephone = valeur
+    if "specialite" in fournis:
+        valeur = (payload.specialite or "").strip() or None
+        if valeur != user.specialite:
+            changements.append("spécialité")
+            user.specialite = valeur
+    if "cabinet_id" in fournis:
+        if payload.cabinet_id is not None and db.get(Cabinet, payload.cabinet_id) is None:
+            raise HTTPException(status_code=400, detail="Cabinet introuvable")
+        if payload.cabinet_id != user.cabinet_id:
+            changements.append("cabinet")
+            user.cabinet_id = payload.cabinet_id
     db.commit()
     db.refresh(user)
     if changements:
@@ -1195,25 +1464,87 @@ def admin_reset_password(user_id: int, payload: PasswordResetIn, request: Reques
 
 
 @app.get("/api/admin/logs")
-def admin_logs(db: Session = Depends(get_db), admin: User = Depends(require_admin)):
-    logs = db.query(CorrectionLog).order_by(CorrectionLog.id.desc()).limit(200).all()
+def admin_logs(page: int = 1, par_page: int = 0, db: Session = Depends(get_db),
+               admin: User = Depends(require_admin)):
+    query = db.query(CorrectionLog).order_by(CorrectionLog.id.desc())
+    total = query.count()
+    page = max(1, page)
+    par_page = max(0, min(par_page, 500))
+    if par_page:
+        logs = query.offset((page - 1) * par_page).limit(par_page).all()
+    else:
+        logs = query.limit(200).all()
     out = []
     for log in logs:
         entry = log_out(log)
         entry["document_code"] = log.document.code if log.document else None
         out.append(entry)
-    return {"logs": out}
+    return {
+        "logs": out, "total": total, "page": page,
+        "par_page": par_page or len(out),
+        "pages": (total + par_page - 1) // par_page if par_page and total else (1 if total else 0),
+    }
 
 
 @app.get("/api/admin/audit-logs")
-def admin_audit_logs(action: str = "", limite: int = 200,
-                     db: Session = Depends(get_db),
+def admin_audit_logs(action: str = "", limite: int = 200, page: int = 1,
+                     par_page: int = 0, db: Session = Depends(get_db),
                      admin: User = Depends(require_admin)):
     query = db.query(AuditLog)
     if action:
         query = query.filter(AuditLog.action == action)
-    entries = query.order_by(AuditLog.id.desc()).limit(min(max(limite, 1), 500)).all()
-    return {"logs": [audit_out(e) for e in entries], "total": len(entries)}
+    total = query.count()
+    page = max(1, page)
+    par_page = max(0, min(par_page, 500))
+    if par_page:
+        entries = (
+            query.order_by(AuditLog.id.desc())
+            .offset((page - 1) * par_page).limit(par_page).all()
+        )
+    else:
+        entries = query.order_by(AuditLog.id.desc()).limit(min(max(limite, 1), 500)).all()
+    return {
+        "logs": [audit_out(e) for e in entries], "total": total, "page": page,
+        "par_page": par_page or len(entries),
+        "pages": (total + par_page - 1) // par_page if par_page and total else (1 if total else 0),
+    }
+
+
+@app.get("/api/admin/audit-logs/verification")
+def admin_audit_verification(request: Request, db: Session = Depends(get_db),
+                             admin: User = Depends(require_admin)):
+    """Vérifie l'intégrité de la chaîne de hachage du journal d'audit."""
+    resultat = verifier_chaine_audit(db)
+    audit(db, admin, "VERIFICATION_AUDIT",
+          "Chaîne intègre" if resultat["valide"]
+          else f"Chaîne rompue à l'entrée #{resultat['premier_invalide']}",
+          request=request)
+    return resultat
+
+
+# ---------------------------------------------------------------- file de tâches
+@app.get("/api/jobs")
+def list_jobs(document_id: int | None = None, statut: str = "", limite: int = 50,
+              db: Session = Depends(get_db), user: User = Depends(current_user)):
+    query = db.query(BackgroundJob)
+    if document_id is not None:
+        query = query.filter(BackgroundJob.document_id == document_id)
+    if statut:
+        query = query.filter(BackgroundJob.statut == statut)
+    jobs = (
+        query.order_by(BackgroundJob.id.desc())
+        .limit(min(max(limite, 1), 200)).all()
+    )
+    return {"jobs": [job_out(j) for j in jobs], "total": len(jobs)}
+
+
+@app.get("/api/jobs/{job_id}")
+def get_job(job_id: int, db: Session = Depends(get_db),
+            user: User = Depends(current_user)):
+    job = db.get(BackgroundJob, job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Tâche introuvable")
+    return {"job": job_out(job)}
 
 
 # ---------------------------------------------------------------- front

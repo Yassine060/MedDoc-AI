@@ -1,0 +1,14 @@
+[Unit]
+Description=Sauvegarde chiffree quotidienne MedDoc AI
+After=network.target
+
+[Service]
+Type=oneshot
+User=meddoc
+Group=meddoc
+WorkingDirectory=/opt/MedDoc-AI
+EnvironmentFile=/etc/meddoc/meddoc.env
+ExecStart=/opt/MedDoc-AI/.venv/bin/python -m scripts.backup \
+    --output /var/backups/meddoc --chiffrer --garder 14
+Nice=10
+IOSchedulingClass=idle

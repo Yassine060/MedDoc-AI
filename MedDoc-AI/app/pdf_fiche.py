@@ -170,9 +170,14 @@ def _texte_droite(canvas, texte, x_droite, y, font, taille, couleur):
 
 
 def generer_pdf_fiche(document, medecin_nom, champs_valides, cabinet=None,
-                      signature=None) -> bytes:
-    """Construit le PDF (bytes) de la fiche clinique validée."""
+                      signature=None, medecin=None) -> bytes:
+    """Construit le PDF (bytes) de la fiche clinique validée.
+
+    ``medecin`` (optionnel) : dict {nom, specialite, telephone} issu de la
+    table users/cabinets ; à défaut, les coordonnées du cabinet servent de repli.
+    """
     cabinet = cabinet or {}
+    medecin = medecin or {}
     fontes = _enregistrer_fontes()
     regular, bold = fontes["regular"], fontes["bold"]
 
@@ -191,10 +196,12 @@ def generer_pdf_fiche(document, medecin_nom, champs_valides, cabinet=None,
             valide_le = document.validated_at.strftime("%d/%m/%Y")
         except Exception:
             valide_le = ""
-    medecin = _affichable(medecin_nom or "Médecin validateur")
     nom_cabinet = _affichable(cabinet.get("nom") or "Cabinet Médical MedDoc")
     adresse_cabinet = _affichable(cabinet.get("adresse") or "12, Avenue Hassan II, Casablanca, Maroc")
     tel_cabinet = _affichable(cabinet.get("telephone") or "+212 5 22 00 00 00")
+    specialite = _affichable(medecin.get("specialite") or "Médecin")
+    tel_medecin = _affichable(medecin.get("telephone") or tel_cabinet)
+    medecin = _affichable(medecin_nom or "Médecin validateur")
 
     def dessiner_entete_pied(canvas, _doc):
         canvas.saveState()
@@ -227,9 +234,9 @@ def generer_pdf_fiche(document, medecin_nom, champs_valides, cabinet=None,
         y = y_mark + 7.6 * mm
         _texte_droite(canvas, medecin, x_droite, y, bold, 13, NAVY)
         y -= 5.0 * mm
-        _texte_droite(canvas, "Médecin", x_droite, y, regular, 8.6, EMERALD)
+        _texte_droite(canvas, specialite, x_droite, y, regular, 8.6, EMERALD)
         y -= 4.4 * mm
-        _texte_droite(canvas, f"Tél : {tel_cabinet}", x_droite, y, regular, 8.6, MUTED)
+        _texte_droite(canvas, f"Tél : {tel_medecin}", x_droite, y, regular, 8.6, MUTED)
         y -= 4.4 * mm
         _texte_droite(canvas, nom_cabinet, x_droite, y, bold, 8.8, NAVY)
         y -= 4.2 * mm
@@ -277,7 +284,7 @@ def generer_pdf_fiche(document, medecin_nom, champs_valides, cabinet=None,
         canvas.drawCentredString((x_sig_g + x_sig_d) / 2, y_pied - 29.5 * mm, medecin)
         canvas.setFont(regular, 7.4)
         canvas.setFillColor(MUTED)
-        canvas.drawCentredString((x_sig_g + x_sig_d) / 2, y_pied - 33.2 * mm, "Médecin")
+        canvas.drawCentredString((x_sig_g + x_sig_d) / 2, y_pied - 33.2 * mm, specialite)
 
         # Numéro de page
         canvas.setFont(regular, 7.4)
